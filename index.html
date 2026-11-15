@@ -223,7 +223,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.4</div>
+  <div class="ver">v1.4.1</div>
 </header>
 
 <main>
@@ -438,8 +438,8 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.4";
-const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{}};
+const APP_VERSION="1.4.1";
+const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
 /* ---------- helpers ---------- */
@@ -447,6 +447,9 @@ const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[
 function tiles(el,items){
   el.innerHTML=items.map(t=>`<div class="tile${t.wide?" wide":""}"><div class="k"><span class="dot ${t.st||""}"></span>${t.k}</div><div class="v num ${t.st||""}">${t.v}</div>${t.s?`<div class="s">${t.s}</div>`:""}</div>`).join("");
 }
+function logEvent(type,detail={}){R.log.push({t:new Date().toISOString().slice(11,19),type,...detail});if(R.log.length>40)R.log.shift();updReport();}
+window.addEventListener("error",e=>logEvent("error",{message:e.message}));
+window.addEventListener("unhandledrejection",e=>logEvent("rejection",{message:String(e.reason?.message||e.reason)}));
 function updReport(){$("report").textContent=JSON.stringify(R,null,1);}
 
 /* ---------- no page zoom: the screens are laid out for a fixed scale ---------- */
@@ -647,7 +650,7 @@ function showFileInfo(f,src,meta,tracks,err){
   tiles($("fileTiles"),items);
   $("fileBox").hidden=false;
   $("metaPre").textContent=Object.entries(meta).map(([k,v])=>`${k} = ${v}`).join("\n")||"（メタデータなし）";
-  R.file[src]={name:f.name,type:f.type,sizeMB:+(f.size/1048576).toFixed(1),video:vt?{w:vt.w,h:vt.h,frames:vt.frames,duration:+vt.duration.toFixed(3),avgFps:+fps.toFixed(2),rates:vt.rates,codec:vt.codec,rot:vt.rot}:null,error:err,meta};
+  R.file[src]={name:f.name,type:f.type,sizeMB:+(f.size/1048576).toFixed(1),video:vt?{w:vt.w,h:vt.h,frames:vt.frames,duration:+vt.duration.toFixed(3),avgFps:+fps.toFixed(2),rates:vt.rates,codec:vt.codec,rot:vt.rot}:null,error:err,meta:Object.fromEntries(Object.entries(meta).filter(([k])=>!k.toLowerCase().includes("location")))};
   updReport();
 }
 
@@ -697,6 +700,11 @@ function parseMov(dv){
         }
       }else if(ctx&&type==="hdlr"){const h=str(b+8,4);if(!ctx.handler&&["vide","soun"].includes(h))ctx.handler=h;}
       else if(ctx&&type==="mdhd"){const v=dv.getUint8(b);ctx.timescale=v===1?dv.getUint32(b+20):dv.getUint32(b+12);ctx.duration=(v===1?Number(dv.getBigUint64(b+24)):dv.getUint32(b+16))/ctx.timescale;}
+      // <video> starts its timeline at the edit list's media time, so seeks must subtract it
+      else if(ctx&&type==="elst"&&ctx.mediaTime==null){
+        const v=dv.getUint8(b),n=dv.getUint32(b+4),sz=v===1?20:12;
+        for(let k=0;k<n;k++){const q=b+8+k*sz,mt=v===1?Number(dv.getBigInt64(q+8)):dv.getInt32(q+4);if(mt>=0){ctx.mediaTime=mt;break;}}
+      }
       else if(ctx&&type==="tkhd"){
         const v=dv.getUint8(b),o=v===1?b+84+4:b+72+4,mx=v===1?b+52:b+40;
         ctx.w=dv.getUint32(o)/65536;ctx.h=dv.getUint32(o+4)/65536;
@@ -788,8 +796,10 @@ class Frames{
     this.file=file;this.t=t;this.s=buildSamples(t);this.n=this.s.length;
     this.pres=this.s.map((_,i)=>i).sort((a,b)=>this.s[a].cts-this.s[b].cts);
     this.ts=this.pres.map(i=>this.s[i].cts/t.timescale);
+    this.t0=t.mediaTime!=null?t.mediaTime/t.timescale:this.ts[0];
     this.byUs=new Map(this.ts.map((x,i)=>[Math.round(x*1e6),i]));
-    this.mode="seek";this.cache=null;
+    this.mode="seek";this.cache=null;this.fell=false;
+    const rot=t.rot||0;this.m={rot,W:rot%180?t.h:t.w,H:rot%180?t.w:t.h};
   }
   async init(){
     const codec=codecString(this.t);
@@ -800,11 +810,13 @@ class Frames{
         if(r.supported){this.mode="codecs";let ok=false;await this.iterate(0,0,async()=>{ok=true;});if(!ok)this.mode="seek";}
       }catch(e){this.mode="seek";}
     }
-    if(this.mode==="seek"){
+    if(this.mode==="seek")await this.initSeek();
+  }
+  async initSeek(){
+    if(this.video)return;
       const v=document.createElement("video");v.muted=true;v.playsInline=true;v.preload="auto";v.src=URL.createObjectURL(this.file);
       await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error("この動画は再生できません"));});
       this.video=v;
-    }
   }
   /* Frames around the one asked for stay ready, so stepping does not decode from the keyframe every time. */
   async show(i,draw,sig={}){
@@ -816,11 +828,11 @@ class Frames{
     const cap=Math.max(6,Math.min(24,Math.floor(5e7/(this.t.w*this.t.h)))),ahead=Math.min(6,cap-3);
     await this.iterate(Math.max(0,i-2),Math.min(this.n-1,i+ahead),async(f,j)=>{
       if(j===i)draw(f);
-      if(!sig.stop&&!this.mem.has(j))this.mem.set(j,await createImageBitmap(f));
+      if(!sig.stop&&!this.mem.has(j)){const c=document.createElement("canvas");c.width=this.m.W;c.height=this.m.H;drawFrame(c.getContext("2d"),f,this.m);this.mem.set(j,c);}
     },sig);
-    while(this.mem.size>cap){const k=this.mem.keys().next().value;this.mem.get(k).close();this.mem.delete(k);}
+    while(this.mem.size>cap){const k=this.mem.keys().next().value;this.mem.get(k).width=0;this.mem.delete(k);}
   }
-  drop(){if(this.mem){this.mem.forEach(b=>b.close());this.mem.clear();}}
+  drop(){if(this.mem){this.mem.forEach(b=>b.width=0);this.mem.clear();}}
   /* Nearest frame that decodes on its own: instant, so it is what a drag shows until the finger lifts. */
   keyNear(i){
     if(this.mode==="seek")return i;
@@ -846,7 +858,7 @@ class Frames{
     if(this.mode==="seek"){
       const v=this.video;
       for(let i=a;i<=b&&!sig.stop;i++){
-        await new Promise(r=>{const h=()=>{v.removeEventListener("seeked",h);r();};v.addEventListener("seeked",h);v.currentTime=this.ts[i]-this.ts[0]+.0005;});
+        await new Promise(r=>{const h=()=>{v.removeEventListener("seeked",h);r();};v.addEventListener("seeked",h);v.currentTime=Math.max(0,this.ts[i]-this.t0)+.0005;});
         await cb(v,i);
       }
       return;
@@ -854,36 +866,49 @@ class Frames{
     let lo=this.n,hi=0;
     for(let i=a;i<=b;i++){const d=this.pres[i];lo=Math.min(lo,d);hi=Math.max(hi,d);}
     while(lo>0&&!this.s[lo].key)lo--;
+    if(/^(hvc1|hev1)/i.test(this.t.codec)&&lo>0){lo--;while(lo>0&&!this.s[lo].key)lo--;}
+    const done=new Set();let last=a-1;
     const q=[];let err=null,flushed=false,flushing=false,next=lo;
     const dec=new VideoDecoder({output:f=>q.push(f),error:e=>{err=e;}});
-    dec.configure(this.cfg);
     try{
+      try{dec.configure(this.cfg);}catch(e){err=e;throw e;}
       while(!sig.stop&&!err){
         if(q.length){
           const f=q.shift(),i=this.byUs.get(f.timestamp);
-          try{if(i>=a&&i<=b)await cb(f,i);}finally{f.close();}
+          try{if(i>=a&&i<=b&&!done.has(i)){done.add(i);last=Math.max(last,i);await cb(f,i);}}finally{f.close();}
           if(i>=b)break;
           continue;
         }
         if(next<=hi&&dec.decodeQueueSize<4){
           const s=this.s[next],data=await this.bytes(next);
-          dec.decode(new EncodedVideoChunk({type:s.key?"key":"delta",timestamp:Math.round(s.cts/this.t.timescale*1e6),data}));
+          try{dec.decode(new EncodedVideoChunk({type:s.key?"key":"delta",timestamp:Math.round(s.cts/this.t.timescale*1e6),data}));}catch(e){err=e;throw e;}
           next++;continue;
         }
-        if(next>hi&&!flushing){flushing=true;dec.flush().then(()=>{flushed=true;},e=>{err=e;});}
+        if(next>hi&&!flushing){flushing=true;try{dec.flush().then(()=>{flushed=true;},e=>{err=e;});}catch(e){err=e;throw e;}}
         if(flushed&&!q.length)break;
         await wait(2);
       }
       if(err)throw err;
+    }catch(e){
+      if(!err||this.mode!=="codecs"||this.fell)throw e;
     }finally{
       q.forEach(f=>f.close());
       try{dec.close();}catch(e){}
+    }
+    if(err){
+      this.fell=true;this.mode="seek";this.drop();R.decoder=this.mode;
+      logEvent("decoder fallback",{message:String(err.message||err)});
+      toast("この動画は高速な読み込みができないため、互換モードに切り替えました（少し遅くなります）");
+      await this.initSeek();
+      // Keep delivered indices even if decoder output arrived out of order.
+      let first=a;while(first<=last&&done.has(first))first++;
+      if(first<=b&&!sig.stop)await this.iterate(first,b,async(f,i)=>{if(!done.has(i)){done.add(i);await cb(f,i);}},sig);
     }
   }
 }
 function drawFrame(ctx,src,m,ox=0,oy=0){
   ctx.setTransform(1,0,0,1,-ox,-oy);
-  if(src instanceof HTMLVideoElement)ctx.drawImage(src,0,0,m.W,m.H);
+  if(src instanceof HTMLVideoElement||src instanceof HTMLCanvasElement)ctx.drawImage(src,0,0,m.W,m.H);
   else{
     if(m.rot===90){ctx.translate(m.W,0);ctx.rotate(Math.PI/2);}
     else if(m.rot===180){ctx.translate(m.W,m.H);ctx.rotate(Math.PI);}
@@ -1226,6 +1251,7 @@ function pickFps(hyps){
 
 /* ---------- common UI ---------- */
 function toast(msg){
+  logEvent("toast",{text:msg});
   document.querySelectorAll(".toast").forEach(x=>x.remove());
   const t=document.createElement("div");t.className="toast";t.textContent=msg;document.body.append(t);
   setTimeout(()=>t.remove(),4200);
@@ -1277,7 +1303,7 @@ async function openFile(f,src){
     S={m,frame:0,tee:null,shots:[],d:Math.round(Math.max(W,H)/1920*22),dManual:false,
       hz:[{x:W*.22,y:H*.42},{x:W*.78,y:H*.42}],hzSet:false,club:(S&&S.club)||"D",fps:cf.fps,fpsFromFile:cf.known,mm:mm||25,mmFromFile:!!mm}; // slow motion that kept its metadata reads 25mm (1x); exports lose it
     sb.width=so.width=W;sb.height=so.height=H;
-    R.decoder=frames.mode;
+    R.decoder=frames.mode;logEvent("file opened",{name:f.name,fps:cf.fps,codec:frames.t.codec,mode:frames.mode});
     $("sFrame").max=frames.n-1;$("sFrame").value=0;
     renderClubs();renderOpts();layoutSetup();
     S.normalVideo=S.fpsFromFile&&S.fps===30;
@@ -1392,7 +1418,7 @@ function setTee(p){
   const d=tx.getImageData(0,0,w,h).data;
   const r=fitBallCircle(d,w,h,Math.round(p.x/sc)-x0,Math.round(p.y/sc)-y0,reach,Math.max(3,Math.round(k*4)),rMax);
   if(r){S.tee={x:(r.x+x0)*sc,y:(r.y+y0)*sc};if(!S.dManual)S.d=r.d*sc;}else S.tee={x:p.x,y:p.y};
-  S.teeFrame=S.frame;renderOpts();drawSetup();
+  S.teeFrame=S.frame;logEvent("tee tapped",{frame:S.frame,d:S.d});renderOpts();drawSetup();
 }
 so.onpointerdown=ev=>{
   if(!S)return;
@@ -1446,6 +1472,7 @@ function renderShotList(){
 async function findShots(){
   if(!S||!S.tee||!$("busy").hidden)return;
   const s=S,m=s.m,fr=m.frames,d=s.d,tee={...s.tee},sig={},out=[];
+  logEvent("find shots start");
   const mr=Math.max(16,Math.ceil(d*1.3)),mw=mr*2+1,pr=Math.max(1,Math.round(d*.4));
   const ox=Math.round(tee.x)-mr,oy=Math.round(tee.y)-mr,minGone=Math.max(8,Math.round(s.fps*.25));
   const pc=document.createElement("canvas");pc.width=pc.height=mw;
@@ -1496,12 +1523,13 @@ async function findShots(){
       if((i+1)%20===0||i===fr.n-1){busy("打った場面を探しています","",(i+1)/fr.n);await wait(0);}
     },sig);
     if(!sig.stop){
-      s.shots=out;renderShotList();
+      s.shots=out;logEvent("find shots result",{frames:out});renderShotList();
       if(!out.length)toast("打った場面が見つかりませんでした。素振りだけの動画かもしれません");
       else if(out.some(i=>i<fr.n*.12||i>(fr.n-1)*.88))toast("動画の端に近いショットは、スローになっていない部分で時間がずれることがあります");
     }
   }catch(e){if(!sig.stop)toast("探せませんでした："+e.message);}
   finally{
+    if(sig.stop)logEvent("find shots cancel");
     $("shotCancel").hidden=true;$("sCancel").onclick=null;busy(null);
   }
 }
@@ -1589,8 +1617,9 @@ async function runAnalysis(){
 }
 $("sGo").onclick=async()=>{
   try{
-    S.m.frames.drop();
+    logEvent("analysis start");S.m.frames.drop();
     const{I,res}=await runAnalysis();
+    logEvent("analysis result",{impactFrame:I,speed:res?res.V:null});
     busy(null);
     const shot={id:Date.now(),no:shots.reduce((a,x)=>Math.max(a,x.no),0)+1,at:Date.now(),S:{...S},I,res,fresh:true,landing:null};
     if(!res){shot.res=null;toast(S.normalVideo?"30fpsの動画のため測定できませんでした。120fps以上の動画を使ってください":"ボールを追跡できませんでした。「補正」で3コマ以上タップしてください");}
@@ -1598,7 +1627,7 @@ $("sGo").onclick=async()=>{
     $("setup").hidden=true;
     openReview(shot);
     saveClip(shot);
-  }catch(e){busy(null);toast(e.message);}
+  }catch(e){logEvent("analysis error",{message:e.message});busy(null);toast(e.message);}
 };
 
 /* ---------- shot list ---------- */
