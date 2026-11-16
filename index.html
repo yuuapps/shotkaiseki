@@ -223,7 +223,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.5.0</div>
+  <div class="ver">v1.5.1</div>
 </header>
 
 <main>
@@ -278,6 +278,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
     <button class="ibtn" id="btnGyro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16"/></svg>傾き</button>
   </div>
 
+  <button class="ibtn" id="btnFpsTest" style="width:100%;margin-top:12px;font-size:13px;font-weight:600">fpsを自動で測る</button>
   <div class="eyebrow">診断</div>
   <div class="grid" id="camTiles"></div>
 </section>
@@ -438,7 +439,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.5.0";
+const APP_VERSION="1.5.1";
 const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
@@ -496,11 +497,12 @@ async function listDevices(){
 $("selDev").onchange=()=>{if(stream)startCam();};
 
 async function startCam(){
+  if(fpsTesting)return;
   stopCam(true);
   const [w,h]=resSel.split("x").map(Number),dev=$("selDev").value,fps=fpsSel;
   const v={width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps,min:Math.min(fps,30)}};
   if(dev)v.deviceId={exact:dev};else v.facingMode={ideal:"environment"};
-  R.camera={request:{fps,res:resSel,device:$("selDev").selectedOptions[0].text}};
+  R.camera={fpsTest:R.camera.fpsTest,request:{fps,res:resSel,device:$("selDev").selectedOptions[0].text}};
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
   }catch(e){
@@ -517,6 +519,7 @@ async function startCam(){
   setupZoom(c,s);startMeter();renderCam();
 }
 function stopCam(keepUi){
+  ++meterId;
   if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;track=null;}
   if(!keepUi){
     $("cam").srcObject=null;$("empty").hidden=false;["hud","motion","zoomBox"].forEach(i=>$(i).hidden=true);
@@ -525,7 +528,7 @@ function stopCam(keepUi){
 }
 $("btnStart").onclick=()=>stream?stopCam():startCam();
 
-function renderCam(){
+function renderCamBase(){
   const C=R.camera,s=C.settings||{},c=C.capabilities||{};
   if(C.error){tiles($("camTiles"),[{k:"カメラ",v:"起動できません",st:"ng",s:esc(C.error),wide:true}]);updReport();return;}
   if(!C.settings){tiles($("camTiles"),[{k:"カメラ",v:"未開始",s:"緑のボタンで開始すると、ここに結果が出ます",wide:true}]);return;}
@@ -540,6 +543,72 @@ function renderCam(){
   ]);
   updReport();
 }
+
+/* Automatic throughput test, with canvas processing suspended. */
+let fpsTesting=false;
+const fpsWait=ms=>new Promise(r=>setTimeout(r,ms));
+function fpsMedian(a){a=a.filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b);const n=a.length;return n?(n%2?a[n>>1]:(a[n/2-1]+a[n/2])/2):null;}
+function renderCam(){
+  renderCamBase();const t=R.camera.fpsTest;
+  if(t){const box=document.createElement('div');box.style.display='contents';
+    tiles(box,[{k:'fps自動測定 '+esc(t.at),wide:true,v:'<span style="font-size:15px">'+esc(t.verdict)+'</span>',s:t.results.map(r=>esc(r.error?r.req+' → エラー：'+r.error:r.req.replace('fps','')+' → 実測 '+(r.best==null?'不明':r.best.toFixed(1)+'fps')+'（設定 '+(r.settings.fps??'不明')+'）')).join('<br>')}]);$('camTiles').appendChild(box);}
+  updReport();
+}
+function measureRvfc(v){return new Promise(resolve=>{
+  const empty={cb:null,presented:null,distinct:null,medianMs:null};if(!v.requestVideoFrameCallback){resolve(empty);return;}
+  let id,done=false,count=0,first=null,last=null,prev=null,distinct=0,intervals=[];const seen=new Set(),start=performance.now();
+  const finish=()=>{if(done)return;done=true;clearTimeout(timer);try{v.cancelVideoFrameCallback(id);}catch(e){}const sec=(performance.now()-start)/1000;resolve({cb:count?count/sec:null,presented:first!=null&&last>first?(last-first)/sec:null,distinct:distinct>1?distinct/sec:null,medianMs:fpsMedian(intervals)});};
+  const timer=setTimeout(finish,3000);
+  const frame=(now,m)=>{if(done)return;count++;if(Number.isFinite(m.presentedFrames)){if(first==null)first=m.presentedFrames;last=m.presentedFrames;}
+    const capture=Number.isFinite(m.captureTime),value=capture?m.captureTime:m.mediaTime;
+    if(Number.isFinite(value)&&!seen.has(value)){seen.add(value);distinct++;if(prev!=null)intervals.push((value-prev)*(capture?1:1000));prev=value;}
+    try{id=v.requestVideoFrameCallback(frame);}catch(e){finish();}};
+  try{id=v.requestVideoFrameCallback(frame);}catch(e){finish();}
+});}
+// This function also runs verbatim inside the worker.
+function collectFpsFrames(track){return new Promise(resolve=>{
+  let reader,timer,done=false,count=0,prev=null,intervals=[];const start=performance.now();
+  const finish=error=>{if(done)return;done=true;clearTimeout(timer);if(reader)try{Promise.resolve(reader.cancel()).catch(()=>{});}catch(e){}track.stop();
+    const a=intervals.filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b),n=a.length;
+    resolve(error?{error}:{fps:count?count/((performance.now()-start)/1000):null,medianMs:n?(n%2?a[n>>1]:(a[n/2-1]+a[n/2])/2):null});};
+  try{reader=new globalThis.MediaStreamTrackProcessor({track}).readable.getReader();timer=setTimeout(()=>finish(count?null:'非対応'),3000);
+    (async()=>{try{while(!done){const {value,done:ended}=await reader.read();if(value)try{if(!done){count++;if(prev!=null)intervals.push((value.timestamp-prev)/1000);prev=value.timestamp;}}finally{value.close();}if(ended){finish('非対応');break;}}}catch(e){finish(e.name+': '+e.message);}})();
+  }catch(e){finish('非対応'+e.name+': '+e.message);}
+});}
+async function measureProcessor(track){let clone,worker,url,timer;try{
+  clone=track.clone();if(typeof window.MediaStreamTrackProcessor==='function')return await collectFpsFrames(clone);
+  return await new Promise(resolve=>{let done=false;const finish=r=>{if(!done){done=true;resolve(r);}};
+    url=URL.createObjectURL(new Blob(['const collect='+collectFpsFrames.toString()+';onmessage=async e=>postMessage(await collect(e.data.track));'],{type:'text/javascript'}));
+    worker=new Worker(url);worker.onmessage=e=>finish(e.data);worker.onerror=e=>{e.preventDefault();finish({error:'非対応'});};timer=setTimeout(()=>finish({error:'非対応'}),4500);
+    try{worker.postMessage({track:clone},[clone]);}catch(e){finish({error:'非対応'+e.name+': '+e.message});}
+  });
+}catch(e){return {error:'非対応'+e.name+': '+e.message};}finally{clearTimeout(timer);if(worker)worker.terminate();if(url)URL.revokeObjectURL(url);if(clone)try{clone.stop();}catch(e){}}}
+async function runFpsTest(){
+  if(fpsTesting)return;const wasRunning=!!stream,old={fps:fpsSel,res:resSel,dev:$('selDev').value};
+  const controls=[$('btnFpsTest'),$('btnStart'),$('selDev'),$('zoom'),...document.querySelectorAll('#segFps button,#segRes button')],disabled=controls.map(e=>e.disabled);
+  fpsTesting=true;controls.forEach(e=>e.disabled=true);stopCam();const results=[];
+  try{const configs=[[1280,720,60,'720p'],[1920,1080,60,'1080p'],[1280,720,120,'720p'],[1920,1080,120,'1080p'],[3840,2160,60,'4K']];
+    for(const [i,[w,h,fps,label]] of configs.entries()){
+      const req=label+' '+fps+'fps',r={req,settings:{w:null,h:null,fps:null},capMax:null,rvfc:{cb:null,presented:null,distinct:null,medianMs:null},processor:{error:'非対応'},best:null};
+      $('btnFpsTest').textContent='測定中 '+(i+1)+'/5：'+req;stopCam();
+      try{const video={width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps}};if(old.dev)video.deviceId={exact:old.dev};else video.facingMode={ideal:'environment'};
+        let expired=false,timer;try{stream=await Promise.race([navigator.mediaDevices.getUserMedia({video,audio:false}).then(s=>{if(expired){s.getTracks().forEach(t=>t.stop());throw new Error('非対応');}return s;}),new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(new Error('非対応'));},10000);})]);}finally{clearTimeout(timer);}
+        track=stream.getVideoTracks()[0];const st=track.getSettings();r.settings={w:st.width??null,h:st.height??null,fps:st.frameRate??null};try{r.capMax=track.getCapabilities?.().frameRate?.max??null;}catch(e){}
+        $('cam').srcObject=stream;await Promise.race([$('cam').play(),fpsWait(4500).then(()=>{throw new Error('非対応');})]);$('empty').hidden=true;await fpsWait(1000);
+        [r.rvfc,r.processor]=await Promise.all([measureRvfc($('cam')),measureProcessor(track)]);
+        // Count frames actually delivered; a short median interval alone can hide dropped frames.
+        const estimates=[r.processor.fps,r.rvfc.distinct,r.rvfc.presented].filter(x=>Number.isFinite(x)&&x>0);r.best=estimates.length?Math.max(...estimates):null;
+      }catch(e){r.error=e.name+': '+e.message;}finally{stopCam();}results.push(r);
+    }
+    const best=results.filter(r=>r.best!=null).sort((a,b)=>b.best-a.best)[0];
+    const verdict=best?.best>=55?'60fpsで取り込めます（最良：'+best.req+'）。リアルタイム版を作れます'+(best.best>=100?'。120fpsでも取り込めます':''):best?'最大 '+best.best.toFixed(1)+'fps：Safariではリアルタイム測定は難しい':'測定できませんでした：カメラ権限と対応状況を確認してください';
+    R.camera.fpsTest={at:new Date().toLocaleString('ja-JP'),results,verdict};updReport();logEvent('fps test',{verdict});
+  }finally{stopCam();fpsSel=old.fps;resSel=old.res;$('selDev').value=old.dev;prev=null;fpsTesting=false;
+    try{if(wasRunning)await startCam();}finally{controls.forEach((e,i)=>e.disabled=disabled[i]);$('btnFpsTest').textContent='fpsを自動で測る';renderCam();}
+  }
+}
+$('btnFpsTest').onclick=runFpsTest;
+
 function setupZoom(c,s){
   const z=$("zoom");
   if(!c.zoom){$("zoomBox").hidden=true;$("hZoom").textContent="—";return;}
@@ -578,7 +647,7 @@ function startMeter(){
   next();
 }
 function motion(vid){
-  if(!vid.videoWidth)return;
+  if(fpsTesting||!vid.videoWidth)return;
   const W=96,H=Math.round(W*vid.videoHeight/vid.videoWidth);
   if(off.width!==W||off.height!==H){off.width=W;off.height=H;dc.width=W;dc.height=H;prev=null;}
   octx.drawImage(vid,0,0,W,H);
