@@ -223,7 +223,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.4.1</div>
+  <div class="ver">v1.5.0</div>
 </header>
 
 <main>
@@ -438,7 +438,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.4.1";
+const APP_VERSION="1.5.0";
 const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
@@ -447,7 +447,7 @@ const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[
 function tiles(el,items){
   el.innerHTML=items.map(t=>`<div class="tile${t.wide?" wide":""}"><div class="k"><span class="dot ${t.st||""}"></span>${t.k}</div><div class="v num ${t.st||""}">${t.v}</div>${t.s?`<div class="s">${t.s}</div>`:""}</div>`).join("");
 }
-function logEvent(type,detail={}){R.log.push({t:new Date().toISOString().slice(11,19),type,...detail});if(R.log.length>40)R.log.shift();updReport();}
+function logEvent(type,detail={}){R.log.push({t:new Date().toLocaleTimeString("ja-JP",{hour12:false}),type,...detail});if(R.log.length>40)R.log.shift();updReport();}
 window.addEventListener("error",e=>logEvent("error",{message:e.message}));
 window.addEventListener("unhandledrejection",e=>logEvent("rejection",{message:String(e.reason?.message||e.reason)}));
 function updReport(){$("report").textContent=JSON.stringify(R,null,1);}
@@ -868,26 +868,29 @@ class Frames{
     while(lo>0&&!this.s[lo].key)lo--;
     if(/^(hvc1|hev1)/i.test(this.t.codec)&&lo>0){lo--;while(lo>0&&!this.s[lo].key)lo--;}
     const done=new Set();let last=a-1;
-    const q=[];let err=null,flushed=false,flushing=false,next=lo;
-    const dec=new VideoDecoder({output:f=>q.push(f),error:e=>{err=e;}});
+    // Safari can also stall without an error: no output for a while counts as a failure too
+    const q=[];let err=null,flushed=false,flushing=false,next=lo,lastOut=performance.now();
+    const dec=new VideoDecoder({output:f=>{q.push(f);lastOut=performance.now();},error:e=>{err=e;}});
     try{
       try{dec.configure(this.cfg);}catch(e){err=e;throw e;}
       while(!sig.stop&&!err){
         if(q.length){
           const f=q.shift(),i=this.byUs.get(f.timestamp);
-          try{if(i>=a&&i<=b&&!done.has(i)){done.add(i);last=Math.max(last,i);await cb(f,i);}}finally{f.close();}
+          try{if(i>=a&&i<=b&&!done.has(i)){done.add(i);last=Math.max(last,i);await cb(f,i);}}finally{f.close();lastOut=performance.now();}
           if(i>=b)break;
           continue;
         }
         if(next<=hi&&dec.decodeQueueSize<4){
-          const s=this.s[next],data=await this.bytes(next);
+          const s=this.s[next],data=await this.bytes(next);lastOut=Math.max(lastOut,performance.now()-4000);
           try{dec.decode(new EncodedVideoChunk({type:s.key?"key":"delta",timestamp:Math.round(s.cts/this.t.timescale*1e6),data}));}catch(e){err=e;throw e;}
           next++;continue;
         }
         if(next>hi&&!flushing){flushing=true;try{dec.flush().then(()=>{flushed=true;},e=>{err=e;});}catch(e){err=e;throw e;}}
         if(flushed&&!q.length)break;
+        if(performance.now()-lastOut>5000){err=new Error("Decoder stalled");break;}
         await wait(2);
       }
+      if(!err&&!sig.stop&&done.size<b-a+1)err=new Error("Decoder returned no frames");
       if(err)throw err;
     }catch(e){
       if(!err||this.mode!=="codecs"||this.fell)throw e;
@@ -1113,7 +1116,11 @@ const BALL_M=.0427;
 // Drag = CD_A + CD_B * spin parameter: fitted to tour-average driver (171mph, 10.4deg, 2545rpm, 282yd) and 7-iron
 // (123mph, 16.3deg, 7097rpm, 176yd) shots. A drag rising as steeply with spin as the earlier model made irons fall far short.
 const CD_A=.215,CD_B=.33;
-const CD_FACTOR=1.076; // range balls: fitted to two SmartTrack driver readings at the range (204yd, 202yd)
+// Range monitor 2026-11-15: 67.1m/s 13deg -> 219yd, 28.6yd, 6.0s;
+// 50.8m/s 16deg iron -> 145yd, 24.1yd, 5.3s; 68.0m/s 9deg -> ~200yd, 15.4yd, 4.6s.
+const CD_FACTOR=1.06,CL_K=.72;
+// Calibrated on three range-monitor readings 2026-11-15: 67.1m/s 13deg, 68.0m/s 9deg, 50.8m/s 16deg.
+const K_GAIN=1.3;
 const CLUBS=[{id:"D",v:58,rpm:2700},{id:"3W",v:53,rpm:3600},{id:"UT",v:47,rpm:4400},{id:"5I",v:45,rpm:5300},{id:"7I",v:41,rpm:6500},{id:"9I",v:36,rpm:8000},{id:"PW",v:33,rpm:9000}];
 const PRIOR_SD=8;
 const ROUND_FACTOR=240/202; // owner's round average (230-250yd) over the driver distance measured at the range with range balls
@@ -1170,7 +1177,7 @@ function simFlight(V,la,rpm){
   let x=0,y=0,vx=V*Math.cos(a),vy=V*Math.sin(a),w=rpm*2*Math.PI/60,t=0,apex=0;
   const out=[{t:0,s:0,h:0}];
   for(let i=0;i<3000;i++){
-    const sp=Math.hypot(vx,vy),S=w*r/sp,Cd=(CD_A+CD_B*S)*CD_FACTOR,Cl=.54*Math.pow(S,.4),q=.5*rho*A*sp/m;
+    const sp=Math.hypot(vx,vy),S=w*r/sp,Cd=(CD_A+CD_B*S)*CD_FACTOR,Cl=CL_K*.54*Math.pow(S,.4),q=.5*rho*A*sp/m;
     const ax=-q*(Cd*vx+Cl*vy),ay=-g+q*(Cl*vx-Cd*vy);
     vx+=ax*dt;vy+=ay*dt;x+=vx*dt;y+=vy*dt;t+=dt;w*=1-.04*dt;
     if(y<0){out.push({t,s:x,h:0});break;}
@@ -1200,7 +1207,7 @@ function solveShot(S,rawPts){
     pts.forEach((_,j)=>{const g=fitTee(pts.filter((_,x)=>x!==j),c);if(g&&(!bf||g.rms<bf.rms)){bf=g;bi=j;}});
     if(bf&&bf.rms<F.rms*.6){dropped=pts[bi];pts=pts.filter((_,x)=>x!==bi);F=bf;}
   }
-  const speedOf=g=>Z*Math.hypot(g.Bx/f,g.By/f,g.k);
+  const speedOf=g=>Z*Math.hypot(g.Bx/f,g.By/f,K_GAIN*g.k);
   const raw=speedOf(F);
   let sdJ=null;
   if(pts.length>=4){
@@ -1212,7 +1219,7 @@ function solveShot(S,rawPts){
   const sdM=Math.max(1,sdJ==null?PRIOR_SD:sdJ);
   const post=1/(1/sdM**2+1/PRIOR_SD**2);
   const V=post*(raw/sdM**2+club.v/PRIOR_SD**2);
-  const dir=unit([F.Bx/f,F.By/f,F.k]),up=upVector(S,f);
+  const dir=unit([F.Bx/f,F.By/f,K_GAIN*F.k]),up=upVector(S,f);
   const la=Math.asin(dot(dir,up))*180/Math.PI;
   const flat=v=>{const u=dot(v,up);return unit([v[0]-up[0]*u,v[1]-up[1]*u,v[2]-up[2]*u]);};
   const dirH=flat(dir),fw=flat([0,0,1]),rt=flat([1,0,0]);
@@ -1459,10 +1466,11 @@ $("sBack").onclick=()=>{$("setup").hidden=true;busy(null);};
 
 function renderShotList(){
   const list=$("shotList"),n=S.m.frames.n;
-  list.innerHTML=S.shots.map((i,k)=>`<button data-i="${i}">${k+1}球目${i<n*.12||i>(n-1)*.88?" (端)":""}</button>`).join("");
+  list.innerHTML=S.shots.map(({i,launch},k)=>`<button data-i="${k}">${k+1}球目${i<n*.12||i>(n-1)*.88?" (端)":""}${launch===false?" (打っていないかも)":""}</button>`).join("");
   list.hidden=!S.shots.length;
   list.querySelectorAll("button").forEach(b=>b.onclick=async()=>{
-    const i=Math.max(0,+b.dataset.i-Math.round(S.fps*.3));
+    const q=S.shots[+b.dataset.i],i=Math.max(0,q.i-Math.round(S.fps*.3));
+    S.tee={x:q.x,y:q.y};if(!S.dManual)S.d=q.d;
     $("sFrame").value=i;S.teeFrame=i;
     list.querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b));
     await seekSetup(i);drawSetup();
@@ -1473,17 +1481,53 @@ async function findShots(){
   if(!S||!S.tee||!$("busy").hidden)return;
   const s=S,m=s.m,fr=m.frames,d=s.d,tee={...s.tee},sig={},out=[];
   logEvent("find shots start");
-  const mr=Math.max(16,Math.ceil(d*1.3)),mw=mr*2+1,pr=Math.max(1,Math.round(d*.4));
-  const ox=Math.round(tee.x)-mr,oy=Math.round(tee.y)-mr,minGone=Math.max(8,Math.round(s.fps*.25));
-  const pc=document.createElement("canvas");pc.width=pc.height=mw;
-  const px=pc.getContext("2d",{willReadFrequently:true});
-  const crop=Y=>{const c=[];for(let y=mr-pr;y<=mr+pr;y++)for(let x=mr-pr;x<=mr+pr;x++)if((x-mr)**2+(y-mr)**2<=pr*pr)c.push(Y[y*mw+x]);return c;};
-  let tmpl=null,seen=0,first=-1,gone=0,armed=false,roll=[];
-  const lr=Math.ceil(d*4),lw=lr*2+1,sc=Math.min(1,20/d),rw=Math.ceil(lw*sc),rd=d*sc,rc=lr*sc;
-  const lc=document.createElement("canvas"),tc=document.createElement("canvas");
-  lc.width=lc.height=lw;tc.width=tc.height=rw;
-  const lx=lc.getContext("2d"),tx=tc.getContext("2d",{willReadFrequently:true});
-  const valid=q=>q&&q.sc>=35&&q.d>=d*.6&&q.d<=d*1.5;
+  const minGone=Math.max(8,Math.round(s.fps*.25)),confirm=Math.max(minGone,Math.round(s.fps*.5)),maxOccluded=Math.round(s.fps*3),needSeen=Math.max(10,Math.round(s.fps*.1)),step=Math.max(1,Math.round(s.fps*.1));
+  // Measured hit peaks: IMG_6398 10/11, IMG_6401 14, IMG_6276 17; address/waggle <=6, false 3768 <=2.
+  const BURST_MIN=8,lag=Math.max(1,Math.round(s.fps/120)),history=new Array(lag+5),flicker=Math.max(1,Math.round(s.fps*4/120));
+  // Bound circle-search cost and retain padding for nearby rolling balls.
+  const sc=Math.min(1,10/d),rd=d*sc,x0=Math.max(0,Math.floor(tee.x-12*d)),y0=Math.max(0,Math.floor(tee.y-7*d));
+  const w=Math.min(m.W-x0,Math.ceil(tee.x+12*d)-x0),h=Math.min(m.H-y0,Math.ceil(tee.y+6*d)-y0);
+  const wc=Math.ceil(w*sc),hc=Math.ceil(h*sc),pc=document.createElement("canvas"),tc=document.createElement("canvas");
+  pc.width=w;pc.height=h;tc.width=wc;tc.height=hc;
+  const px=pc.getContext("2d"),tx=tc.getContext("2d",{willReadFrequently:true});
+  const bounds={l:Math.max(0,tee.x-8*d),r:Math.min(m.W-1,tee.x+8*d),t:Math.max(0,tee.y-3*d),b:Math.min(m.H-1,tee.y+2*d)};
+  const tracks=[],spots=[],valid=q=>q&&q.sc>=35&&q.d>=rd*.6&&q.d<=rd*1.5;
+  const disk=(Y,x,y)=>{const a=[],r=Math.max(1,Math.round(rd*.35));x=Math.round(x);y=Math.round(y);for(let v=-r;v<=r;v++)for(let u=-r;u<=r;u++)if(u*u+v*v<=r*r)a.push(Y[(y+v)*wc+x+u]||0);return a;};
+  // Sample only the bounded, downscaled hitting area; normalize the interval at 240fps.
+  const burstDisk=[],br=Math.ceil(rd*3);
+  for(let y=-br;y<=br;y+=2)for(let x=-br;x<=br;x+=2)if(x*x+y*y<=(rd*3)**2)burstDisk.push([x,y]);
+  const burstAt=(Y,prev,x,y)=>{
+    if(!prev)return 0;
+    x=Math.round(x);y=Math.round(y);let sum=0,n=0;
+    for(const [u,v] of burstDisk){const xx=x+u,yy=y+v;if(xx<0||xx>=wc||yy<0||yy>=hc)continue;const j=yy*wc+xx;sum+=Math.abs(Y[j]-prev[j]);n++;}
+    return n?sum/n:0;
+  };
+  // Retain first-4 and its lagged partner, but evaluate motion only around armed vanishes.
+  const burstFrame=(i,t)=>i<lag?0:burstAt(history[i%history.length],history[(i-lag)%history.length],t.x,t.y);
+  const fit=(x,y,reach)=>{
+    const pad=Math.ceil(reach+rd+4),l=Math.max(0,Math.floor(x)-pad),t=Math.max(0,Math.floor(y)-pad),w=Math.min(wc-l,pad*2+1),h=Math.min(hc-t,pad*2+1);
+    const q=fitBallCircle(tx.getImageData(l,t,w,h).data,w,h,Math.round(x-l),Math.round(y-t),reach,Math.max(1,Math.floor(rd*.3)),Math.ceil(rd*.75));
+    return valid(q)?{x:q.x+l,y:q.y+t,d:q.d}:null;
+  };
+  const launchChain=(frames,d)=>{
+    const memo=new Map(),cos=Math.cos(15*Math.PI/180);let best=0;
+    // Cache consecutive candidate pairs so branching stays bounded to six blobs per frame.
+    const walk=(j,a,b)=>{
+      const key=j+":"+a+":"+b;if(memo.has(key))return memo.get(key);
+      const A=frames[j-1][a],B=frames[j][b],ux=B.x-A.x,uy=B.y-A.y,U=Math.hypot(ux,uy);let n=2;
+      for(let k=0;k<(frames[j+1]||[]).length;k++){
+        const C=frames[j+1][k],vx=C.x-B.x,vy=C.y-B.y,V=Math.hypot(vx,vy),ratio=V/U;
+        if(vy<-.3*d&&ratio>=1/1.6&&ratio<=1.6&&(ux*vx+uy*vy)/(U*V)>cos)n=Math.max(n,1+walk(j+1,b,k));
+      }
+      memo.set(key,n);return n;
+    };
+    for(let j=0;j<frames.length;j++){
+      if(frames[j].length)best=Math.max(best,1);
+      if(!j)continue;
+      for(let a=0;a<frames[j-1].length;a++)for(let b=0;b<frames[j].length;b++)if(frames[j][b].y-frames[j-1][a].y<-.3*d)best=Math.max(best,walk(j,a,b));
+    }
+    return best;
+  };
   $("shotCancel").hidden=false;$("sCancel").onclick=()=>{sig.stop=true;};
   busy("打った場面を探しています","",0);
   try{
@@ -1492,40 +1536,97 @@ async function findShots(){
     sfWant=-1;
     while(sfBusy&&!sig.stop)await wait(0);
     if(sig.stop)return;
-    px.drawImage(sb,-ox,-oy);tmpl=crop(lumaOf(px,mw,mw));
     await fr.iterate(0,fr.n-1,async(f,i)=>{
       if(sig.stop)return;
-      px.clearRect(0,0,mw,mw);drawFrame(px,f,m,ox,oy);
-      const c=crop(lumaOf(px,mw,mw));
-      let present=ncc(tmpl,c)>=.7;
-      if(!present){
-        const q=fitBallCircle(px.getImageData(0,0,mw,mw).data,mw,mw,mr,mr,Math.round(d*.4),Math.max(1,Math.floor(d*.3)),Math.ceil(d*.75));
-        if(valid(q)){present=true;tmpl=c;}
-      }
-      if(present){seen++;gone=0;first=-1;armed=false;roll=[];}
-      else{
-        if(!gone){first=i;armed=seen>=10;roll=[];}
-        seen=0;gone++;
-        if(armed&&gone>=2&&gone<=8){
-          lx.clearRect(0,0,lw,lw);drawFrame(lx,f,m,Math.round(tee.x)-lr,Math.round(tee.y)-lr);
-          tx.clearRect(0,0,rw,rw);tx.drawImage(lc,0,0,lw*sc,lw*sc);
-          // Bound the circle search cost even when the source is a large video.
-          const q=fitBallCircle(tx.getImageData(0,0,rw,rw).data,rw,rw,Math.round(rc),Math.round(rc),Math.floor(rd*3.2),Math.max(1,Math.floor(rd*.3)),Math.ceil(rd*.75));
-          // A rolled ball stays down at mat level; a struck one climbs above the tee.
-          if(q&&q.sc>=35&&q.d>=rd*.6&&q.d<=rd*1.5&&Math.hypot(q.x-rc,q.y-rc)>rd*.3&&q.y>rc-rd)roll.push({i,x:q.x/sc,y:q.y/sc});
-        }
-        if(armed&&gone===minGone){
-          // A struck ball is out of a 4-ball-wide window within a frame or two; one pushed or rolled by the club is still in it a few frames later.
-          if(roll.length<3)out.push(first);
-          armed=false;
+      px.clearRect(0,0,w,h);drawFrame(px,f,m,x0,y0);
+      tx.clearRect(0,0,wc,hc);tx.drawImage(pc,0,0,w*sc,h*sc);
+      const Y=lumaOf(tx,wc,hc),found=[];history[i%history.length]=Y;
+      if(i%step===0){
+        // Overlapping tiles acquire scattered mat balls as well as machine-fed balls.
+        for(let y=bounds.t;y<=bounds.b+d;y+=2*d)for(let x=bounds.l;x<=bounds.r+d;x+=2*d){
+          const q=fit((x-x0)*sc,(y-y0)*sc,Math.ceil(rd*1.5));
+          if(q&&q.x/sc+x0>=bounds.l&&q.x/sc+x0<=bounds.r&&q.y/sc+y0>=bounds.t&&q.y/sc+y0<=bounds.b&&!found.some(a=>Math.hypot(a.x-q.x,a.y-q.y)<rd*.6))found.push(q);
         }
       }
+      for(const q of found){
+        const o=spots.find(p=>Math.hypot(p.x-q.x,p.y-q.y)<rd*.65);
+        if(o){o.last=i;}else if(spots.length<200)spots.push({x:q.x,y:q.y,first:i,last:i});
+        if(!tracks.some(t=>Math.hypot(t.x-q.x,t.y-q.y)<rd*.65)&&tracks.length<12)tracks.push({...q,ax:q.x,ay:q.y,seen:0,gone:0,first:-1,roll:0,sizeGood:q.d>=rd*.8&&q.d<=rd*1.3,tmpl:disk(Y,q.x,q.y)});
+      }
+      for(const t of tracks){
+        const c=disk(Y,t.x,t.y);
+        let q=null,present=ncc(t.tmpl,c)>=.7;
+        if(!present||i%step===0){q=fit(t.x,t.y,Math.ceil(rd*.5));present=!!q;}
+        if(present){
+          // Bridge a brief cover/uncover without losing established stationary evidence.
+          const resume=t.gone>0&&t.gone<=flicker&&Math.hypot((q?q.x:t.x)-t.x,(q?q.y:t.y)-t.y)<rd*.5;
+          if(q){
+            t.sizeGood=q.d>=rd*.8&&q.d<=rd*1.3;
+            // Partial circles keep an occluded track alive without moving its ball centre.
+            if(t.sizeGood){
+              if(!resume&&Math.hypot(q.x-t.ax,q.y-t.ay)>=rd*.5){t.seen=0;t.ax=q.x;t.ay=q.y;}
+              t.x=q.x;t.y=q.y;t.d=q.d;t.tmpl=disk(Y,t.x,t.y);
+            }
+          }
+          if(resume&&t.sizeGood)t.seen=t.savedSeen;
+          t.seen=t.sizeGood?t.seen+1:0;t.gone=0;t.first=-1;t.roll=0;t.armed=false;
+        }else{
+          if(!t.gone){
+            t.first=i;t.savedSeen=t.seen;t.armed=t.seen>=needSeen;t.seen=0;t.roll=0;t.peak=0;
+            if(t.armed)for(let j=Math.max(0,i-4);j<=i;j++)t.peak=Math.max(t.peak,burstFrame(j,t));
+          }
+          t.gone++;
+          // Each new vanish gets its own first-4..first+4 window, including after a flicker.
+          if(t.armed&&t.gone>1&&t.gone<=5)t.peak=Math.max(t.peak,burstFrame(i,t));
+          if(t.armed){
+            // Low nearby returns identify raking; same-place returns cancel occlusions above.
+            // Mat texture or another ball already sitting nearby before the vanish is not the rolled ball.
+            const old=q=>spots.some(p=>p.first<t.first-step&&p.last>=t.first-step*20&&Math.hypot(p.x-q.x,p.y-q.y)<rd*.65&&Math.hypot(p.x-t.x,p.y-t.y)>rd*.65);
+            const near=found.filter(q=>Math.hypot(q.x-t.x,q.y-t.y)<rd*4&&q.y>t.y-rd&&!old(q));
+            if(t.gone>=2&&t.gone<=8){const q=fit(t.x,t.y,Math.floor(rd*3.2));if(q&&q.y>t.y-rd&&!old(q))near.push(q);}
+            if(near.length)t.roll+=t.gone>8?3:1;
+            if(t.gone===confirm){
+              // A sharp local motion burst distinguishes impact from resting heads and slow waggles.
+              if(t.peak>=BURST_MIN&&t.roll<3&&!out.some(q=>Math.abs(q.i-t.first)<minGone)){out.push({i:t.first,x:t.x/sc+x0,y:t.y/sc+y0,d:t.d/sc});t.done=true;}
+              t.armed=false;
+            }
+          }
+        }
+      }
+      // Keep hidden balls through address waggles, but bound stale tracks to three seconds.
+      for(let j=tracks.length-1;j>=0;j--){const t=tracks[j];if(t.gone>=maxOccluded||t.done)tracks.splice(j,1);}
       if((i+1)%20===0||i===fr.n-1){busy("打った場面を探しています","",(i+1)/fr.n);await wait(0);}
     },sig);
+    if(!sig.stop)for(let z=0;z<out.length;z++){
+      const c=out[z],sc=Math.max(m.W,m.H)>2400?2:1,dx=Math.max(0,Math.floor(c.x-6*c.d)),dy=Math.max(0,Math.floor(c.y-20*c.d));
+      const dw=Math.min(m.W,Math.ceil(c.x+6*c.d))-dx,dh=Math.min(m.H,Math.ceil(c.y-1.2*c.d))-dy;
+      c.launch=false;
+      if(dw<=0||dh<=0)continue;
+      const w=Math.ceil(dw/sc),h=Math.ceil(dh/sc),dc=document.createElement("canvas"),lc=document.createElement("canvas");
+      dc.width=dw;dc.height=dh;lc.width=w;lc.height=h;
+      const dcx=dc.getContext("2d"),lcx=lc.getContext("2d",{willReadFrequently:true}),frames=Array.from({length:11},()=>[]),ys=[];
+      const a=Math.max(0,c.i-1),b=Math.min(fr.n-1,c.i+11),d=c.d/sc,tee={x:c.x/sc,y:c.y/sc};
+      busy("打った場面を確かめています","",.9+.1*z/out.length);await wait(0);
+      if(sig.stop)break;
+      await fr.iterate(a,b,async(f,i)=>{
+        if(sig.stop)return;
+        dcx.clearRect(0,0,dw,dh);drawFrame(dcx,f,m,dx,dy);
+        lcx.clearRect(0,0,w,h);lcx.drawImage(dc,0,0,dw/sc,dh/sc);
+        ys.push(lumaOf(lcx,w,h));
+        if(ys.length===3){
+          const j=i-1;if(j>=c.i&&j<=c.i+10)frames[j-c.i]=findCands(ys[0],ys[1],ys[2],w,h,Math.PI*d*d/4,dx/sc,dy/sc,tee).slice(0,6);
+          ys.shift();
+        }
+        busy("打った場面を確かめています","",.9+.1*(z+(i-a+1)/(b-a+1))/out.length);await wait(0);
+      },sig);
+      if(sig.stop)break;
+      // Flag uncertain launches without removing detected vanishes from the shot list.
+      c.launch=launchChain(frames,d)>=4;
+    }
     if(!sig.stop){
-      s.shots=out;logEvent("find shots result",{frames:out});renderShotList();
+      out.sort((a,b)=>a.i-b.i);s.shots=out;logEvent("find shots result",{frames:out.map(q=>q.i),launch:out.map(q=>q.launch)});renderShotList();
       if(!out.length)toast("打った場面が見つかりませんでした。素振りだけの動画かもしれません");
-      else if(out.some(i=>i<fr.n*.12||i>(fr.n-1)*.88))toast("動画の端に近いショットは、スローになっていない部分で時間がずれることがあります");
+      else if(out.some(({i})=>i<fr.n*.12||i>(fr.n-1)*.88))toast("動画の端に近いショットは、スローになっていない部分で時間がずれることがあります");
     }
   }catch(e){if(!sig.stop)toast("探せませんでした："+e.message);}
   finally{
