@@ -223,7 +223,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.6.0</div>
+  <div class="ver">v1.6.2</div>
 </header>
 
 <main>
@@ -442,7 +442,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.6.0";
+const APP_VERSION="1.6.2";
 const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
@@ -487,6 +487,8 @@ function seg(id,cb){
 }
 seg("segFps",v=>fpsSel=+v);
 seg("segRes",v=>resSel=v);
+// Restore the lens and settings chosen by the last automatic fps test.
+try{const c=JSON.parse(localStorage.getItem("sk.bestCam")||"null");if(c&&c.dev){fpsSel=c.fps;resSel=c.res;document.querySelectorAll("#segFps button").forEach(b=>b.classList.toggle("on",b.dataset.v===String(c.fps)));document.querySelectorAll("#segRes button").forEach(b=>b.classList.toggle("on",b.dataset.v===c.res));const o=document.createElement("option");o.value=c.dev;o.textContent="レンズ：前回の自動測定で選んだレンズ";$("selDev").appendChild(o);$("selDev").value=c.dev;}}catch(e){}
 
 /* ---------- ① live camera ---------- */
 async function listDevices(){
@@ -510,16 +512,28 @@ async function startCam(){
     startMeter();renderCam();return;
   }
   const [w,h]=resSel.split("x").map(Number),dev=$("selDev").value,fps=fpsSel;
-  const v={width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps,min:Math.min(fps,30)}};
-  if(dev)v.deviceId={exact:dev};else v.facingMode={ideal:"environment"};
   R.camera={fpsTest:R.camera.fpsTest,request:{fps,res:resSel,device:$("selDev").selectedOptions[0].text}};
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
-  }catch(e){
-    try{delete v.frameRate.min;stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});}
-    catch(e2){R.camera.error=e2.name+": "+e2.message;renderCam();return;}
+  // Safari picks 30fps when frameRate is only "ideal"; demand the fps first, then relax step by step.
+  const devSel=d=>d?{deviceId:{exact:d}}:{facingMode:{ideal:"environment"}};
+  let wide=null;if(!dev&&fps>30){try{const ds=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="videoinput");wide=ds.find(d=>/^(背面カメラ|Back Camera)$/.test(d.label))?.deviceId||null;}catch(e){}}
+  const tries=[];
+  if(fps>30){tries.push({...devSel(dev),width:{ideal:w},height:{ideal:h},frameRate:{min:fps}});
+    if(h>720)tries.push({...devSel(dev),width:{ideal:1280},height:{ideal:720},frameRate:{min:fps}});
+    if(wide){tries.push({...devSel(wide),width:{ideal:w},height:{ideal:h},frameRate:{min:fps}});if(h>720)tries.push({...devSel(wide),width:{ideal:1280},height:{ideal:720},frameRate:{min:fps}});}}
+  tries.push({...devSel(dev),width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps,min:Math.min(fps,30)}});
+  tries.push({...devSel(dev),width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps}});
+  let lastErr=null;R.camera.tries=[];
+  for(const v of tries){
+    try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});
+      const t=stream.getVideoTracks()[0],st=t.getSettings?t.getSettings():{};
+      R.camera.tries.push({req:JSON.stringify(v.frameRate)+" "+(v.height?.ideal||"")+"p"+(v.deviceId&&v.deviceId.exact===wide?" 背面カメラ":""),got:(st.width||"?")+"x"+(st.height||"?")+"@"+(st.frameRate||"?")});
+      break;
+    }catch(e){lastErr=e;R.camera.tries.push({req:JSON.stringify(v.frameRate)+" "+(v.height?.ideal||"")+"p",err:e.name});stream=null;if(e.name==="NotAllowedError")break;}
   }
+  if(!stream&&dev&&lastErr?.name!=="NotAllowedError"){$("selDev").value="";return startCam();}
+  if(!stream){R.camera.error=lastErr?lastErr.name+": "+lastErr.message:"camera";renderCam();return;}
   track=stream.getVideoTracks()[0];
+  if(fps>30){try{const st=track.getSettings();if(st.frameRate&&st.frameRate<fps-1)await track.applyConstraints({frameRate:{min:fps}});}catch(e){R.camera.applyFpsError=e.name;}}
   $("cam").srcObject=stream;await $("cam").play().catch(()=>{});
   ["empty"].forEach(i=>$(i).hidden=true);["hud","motion"].forEach(i=>$(i).hidden=false);
   $("btnStart").classList.add("live");
@@ -563,7 +577,7 @@ function fpsMedian(a){a=a.filter(x=>Number.isFinite(x)&&x>0).sort((a,b)=>a-b);co
 function renderCam(){
   renderCamBase();const t=R.camera.fpsTest;
   if(t){const box=document.createElement('div');box.style.display='contents';
-    tiles(box,[{k:'fps自動測定 '+esc(t.at),wide:true,v:'<span style="font-size:15px">'+esc(t.verdict)+'</span>',s:t.results.map(r=>esc(r.error?r.req+' → エラー：'+r.error:r.req.replace('fps','')+' → 実測 '+(r.best==null?'不明':r.best.toFixed(1)+'fps')+'（設定 '+(r.settings.fps??'不明')+'）')).join('<br>')}]);$('camTiles').appendChild(box);}
+    tiles(box,[{k:'fps自動測定 '+esc(t.at),wide:true,v:'<span style="font-size:15px">'+esc(t.verdict)+'</span>',s:t.results.map(r=>esc((r.lens?r.lens+' ':'')+(r.error?r.req+' → エラー：'+r.error:r.req.replace('fps','')+' → 実測 '+(r.best==null?'不明':r.best.toFixed(1)+'fps')+'（設定 '+(r.settings.fps??'不明')+'）'))).join('<br>')}]);$('camTiles').appendChild(box);}
   updReport();
 }
 function measureRvfc(v){return new Promise(resolve=>{
@@ -595,30 +609,56 @@ async function measureProcessor(track){let clone,worker,url,timer;try{
     try{worker.postMessage({track:clone},[clone]);}catch(e){finish({error:'非対応'+e.name+': '+e.message});}
   });
 }catch(e){return {error:'非対応'+e.name+': '+e.message};}finally{clearTimeout(timer);if(worker)worker.terminate();if(url)URL.revokeObjectURL(url);if(clone)try{clone.stop();}catch(e){}}}
+const CAM_KEY='sk.bestCam';
+function setSeg(id,v){document.querySelectorAll('#'+id+' button').forEach(b=>b.classList.toggle('on',b.dataset.v===String(v)));}
+// Lenses whose 1x view matches the focal assumption; ultra-wide and telephoto distort the measurement.
+const tier=x=>x>=100?120:x>=55?60:x>=25?30:0;
+const lensOk=l=>!/超広角|望遠|Ultra Wide|Telephoto|前面|Front/i.test(l||'');
+async function openCam(video){let expired=false,timer;try{return await Promise.race([navigator.mediaDevices.getUserMedia({video,audio:false}).then(s=>{if(expired){s.getTracks().forEach(t=>t.stop());throw new Error('非対応');}return s;}),new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(new Error('非対応'));},10000);})]);}finally{clearTimeout(timer);}}
 async function runFpsTest(){
   stopLive();
   if(fakeCam.url){toast("テスト動画ではfps自動測定は使えません");return;}
   if(fpsTesting)return;const wasRunning=!!stream,old={fps:fpsSel,res:resSel,dev:$('selDev').value};
   const controls=[$('btnFpsTest'),$('btnStart'),$('selDev'),$('zoom'),...document.querySelectorAll('#segFps button,#segRes button')],disabled=controls.map(e=>e.disabled);
-  fpsTesting=true;controls.forEach(e=>e.disabled=true);stopCam();const results=[];
-  try{const configs=[[1280,720,60,'720p'],[1920,1080,60,'1080p'],[1280,720,120,'720p'],[1920,1080,120,'1080p'],[3840,2160,60,'4K']];
-    for(const [i,[w,h,fps,label]] of configs.entries()){
-      const req=label+' '+fps+'fps',r={req,settings:{w:null,h:null,fps:null},capMax:null,rvfc:{cb:null,presented:null,distinct:null,medianMs:null},processor:{error:'非対応'},best:null};
-      $('btnFpsTest').textContent='測定中 '+(i+1)+'/5：'+req;stopCam();
-      try{const video={width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps}};if(old.dev)video.deviceId={exact:old.dev};else video.facingMode={ideal:'environment'};
-        let expired=false,timer;try{stream=await Promise.race([navigator.mediaDevices.getUserMedia({video,audio:false}).then(s=>{if(expired){s.getTracks().forEach(t=>t.stop());throw new Error('非対応');}return s;}),new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(new Error('非対応'));},10000);})]);}finally{clearTimeout(timer);}
-        track=stream.getVideoTracks()[0];const st=track.getSettings();r.settings={w:st.width??null,h:st.height??null,fps:st.frameRate??null};try{r.capMax=track.getCapabilities?.().frameRate?.max??null;}catch(e){}
-        $('cam').srcObject=stream;await Promise.race([$('cam').play(),fpsWait(4500).then(()=>{throw new Error('非対応');})]);$('empty').hidden=true;await fpsWait(1000);
-        [r.rvfc,r.processor]=await Promise.all([measureRvfc($('cam')),measureProcessor(track)]);
-        // Count frames actually delivered; a short median interval alone can hide dropped frames.
-        const estimates=[r.processor.fps,r.rvfc.distinct,r.rvfc.presented].filter(x=>Number.isFinite(x)&&x>0);r.best=estimates.length?Math.max(...estimates):null;
-      }catch(e){r.error=e.name+': '+e.message;}finally{stopCam();}results.push(r);
+  fpsTesting=true;controls.forEach(e=>e.disabled=true);stopCam();const results=[];let chosen=null;
+  try{
+    // Device labels are only visible after permission, so open the camera once first.
+    let devs=[];try{devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+      if(!devs.some(d=>d.label)){stream=await openCam({facingMode:{ideal:'environment'}});stopCam();devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');}}catch(e){}
+    await listDevices();
+    let lenses=devs.filter(d=>/背面|Back/i.test(d.label)).map(d=>({dev:d.deviceId,label:d.label}));
+    if(!lenses.length)lenses=[{dev:'',label:'背面カメラ（自動）'}];
+    const configs=[[1280,720,60,'720p'],[1920,1080,60,'1080p'],[1280,720,120,'720p'],[1920,1080,120,'1080p']];
+    const total=lenses.length*configs.length;let step=0;
+    for(const lens of lenses){let anyOk=false;
+      for(const [w,h,fps,label] of configs){step++;
+        const req=label+' '+fps+'fps',r={lens:lens.label,dev:lens.dev,w,h,fps,req,settings:{w:null,h:null,fps:null},capMax:null,rvfc:{cb:null,presented:null,distinct:null,medianMs:null},processor:{error:'非対応'},best:null};
+        $('btnFpsTest').textContent='測定中 '+step+'/'+total+'：'+lens.label+' '+req;stopCam();
+        try{const video={width:{ideal:w},height:{ideal:h},frameRate:{min:fps}};if(lens.dev)video.deviceId={exact:lens.dev};else video.facingMode={ideal:'environment'};
+          stream=await openCam(video);
+          track=stream.getVideoTracks()[0];const st=track.getSettings();r.settings={w:st.width??null,h:st.height??null,fps:st.frameRate??null};try{r.capMax=track.getCapabilities?.().frameRate?.max??null;}catch(e){}
+          $('cam').srcObject=stream;await Promise.race([$('cam').play(),fpsWait(4500).then(()=>{throw new Error('非対応');})]);$('empty').hidden=true;await fpsWait(800);
+          [r.rvfc,r.processor]=await Promise.all([measureRvfc($('cam')),measureProcessor(track)]);
+          // Count frames actually delivered; a short median interval alone can hide dropped frames.
+          const estimates=[r.processor.fps,r.rvfc.distinct,r.rvfc.presented].filter(x=>Number.isFinite(x)&&x>0);r.best=estimates.length?Math.max(...estimates):null;anyOk=true;
+        }catch(e){r.error=e.name==='OverconstrainedError'?'このfpsは出せない':e.name+': '+e.message;if(e.name==='NotAllowedError'){results.push(r);throw e;}}finally{stopCam();}results.push(r);
+        if(fps===60&&r.error&&label==='720p')break; // 60fps refused at 720p: higher settings will be refused too
+      }
+      if(!anyOk)results.push({lens:lens.label,dev:lens.dev,req:'参考：60fps希望（必須にしない）',error:null,best:null,settings:await (async()=>{try{const video={width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:60}};if(lens.dev)video.deviceId={exact:lens.dev};else video.facingMode={ideal:'environment'};stream=await openCam(video);const st=stream.getVideoTracks()[0].getSettings();return {w:st.width??null,h:st.height??null,fps:st.frameRate??null};}catch(e){return {w:null,h:null,fps:null};}finally{stopCam();}})()});
     }
-    const best=results.filter(r=>r.best!=null).sort((a,b)=>b.best-a.best)[0];
-    const verdict=best?.best>=55?'60fpsで取り込めます（最良：'+best.req+'）。リアルタイム版を作れます'+(best.best>=100?'。120fpsでも取り込めます':''):best?'最大 '+best.best.toFixed(1)+'fps：Safariではリアルタイム測定は難しい':'測定できませんでした：カメラ権限と対応状況を確認してください';
-    R.camera.fpsTest={at:new Date().toLocaleString('ja-JP'),results,verdict};updReport();logEvent('fps test',{verdict});
-  }finally{stopCam();fpsSel=old.fps;resSel=old.res;$('selDev').value=old.dev;prev=null;fpsTesting=false;
-    try{if(wasRunning)await startCam();}finally{controls.forEach((e,i)=>e.disabled=disabled[i]);$('btnFpsTest').textContent='fpsを自動で測る';renderCam();}
+    const cands=results.filter(r=>r.best!=null&&r.fps&&lensOk(r.lens));
+    cands.sort((a,b)=>tier(b.best)-tier(a.best)||(/^(背面カメラ|Back Camera)$/.test(b.lens)-/^(背面カメラ|Back Camera)$/.test(a.lens))||b.h-a.h||b.best-a.best);
+    chosen=cands[0]&&tier(cands[0].best)>=55?cands[0]:null;
+    const top=results.filter(r=>r.best!=null).sort((a,b)=>b.best-a.best)[0];
+    const verdict=chosen?'最速：'+chosen.lens+' '+chosen.req.replace(/ \d+fps/,'')+' 実測 '+chosen.best.toFixed(1)+'fps。このレンズと設定を選びました'+(tier(chosen.best)>=120?'（120fps）':'（60fps。120fpsはどのレンズも不可）'):top?'最大 '+top.best.toFixed(1)+'fps（'+top.lens+'）：60fpsを出せるレンズがありません':'測定できませんでした：カメラ権限と対応状況を確認してください';
+    R.camera.fpsTest={at:new Date().toLocaleString('ja-JP'),results:results.map(({dev,...r})=>r),verdict};updReport();logEvent('fps test',{verdict});
+  }catch(e){if(e.name==='NotAllowedError')R.camera.fpsTest={at:new Date().toLocaleString('ja-JP'),results:results.map(({dev,...r})=>r),verdict:'カメラの使用が許可されていません'};}
+  finally{stopCam();
+    if(chosen){fpsSel=tier(chosen.best)>=120?120:60;resSel=chosen.w+'x'+chosen.h;$('selDev').value=chosen.dev;setSeg('segFps',fpsSel);setSeg('segRes',resSel);
+      try{localStorage.setItem(CAM_KEY,JSON.stringify({dev:chosen.dev,fps:fpsSel,res:resSel}));}catch(e){}}
+    else{fpsSel=old.fps;resSel=old.res;$('selDev').value=old.dev;}
+    prev=null;fpsTesting=false;
+    try{if(wasRunning||chosen)await startCam();}finally{controls.forEach((e,i)=>e.disabled=disabled[i]);$('btnFpsTest').textContent='fpsを自動で測る';renderCam();}
   }
 }
 $('btnFpsTest').onclick=runFpsTest;
