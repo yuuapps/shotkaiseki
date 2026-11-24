@@ -223,7 +223,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.5.1</div>
+  <div class="ver">v1.6.0</div>
 </header>
 
 <main>
@@ -278,6 +278,9 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
     <button class="ibtn" id="btnGyro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c3 3 3 13 0 16"/></svg>傾き</button>
   </div>
 
+  <button class="ibtn" id="btnLive" style="width:100%;margin-top:12px;font-size:13px;font-weight:600">リアルタイム計測を始める</button>
+  <div style="display:flex;align-items:center;gap:10px;margin:10px 0"><select id="liveClub" aria-label="クラブ" style="background:var(--bg2);color:var(--acc);border:1px solid var(--line);border-radius:10px;padding:8px"></select><span id="liveStatus" role="status" style="font-size:12px;color:var(--acc)">ボールをタップしてください</span></div>
+  <div id="liveResult" hidden style="padding:14px;border:1px solid var(--acc);border-radius:14px;margin-top:10px"></div>
   <button class="ibtn" id="btnFpsTest" style="width:100%;margin-top:12px;font-size:13px;font-weight:600">fpsを自動で測る</button>
   <div class="eyebrow">診断</div>
   <div class="grid" id="camTiles"></div>
@@ -439,7 +442,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.5.1";
+const APP_VERSION="1.6.0";
 const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
@@ -499,6 +502,13 @@ $("selDev").onchange=()=>{if(stream)startCam();};
 async function startCam(){
   if(fpsTesting)return;
   stopCam(true);
+  if(fakeCam.url){
+    const v=$("cam");v.srcObject=null;v.src=fakeCam.url;v.muted=true;v.loop=false;v.playbackRate=fakeCam.rate;
+    try{await v.play();}catch(e){toast(e.message);return;}
+    $("empty").hidden=true;$("hud").hidden=false;$("btnStart").classList.add("live");
+    R.camera.settings={width:v.videoWidth,height:v.videoHeight,frameRate:fakeCam.fps};R.camera.request={fps:fakeCam.fps};
+    startMeter();renderCam();return;
+  }
   const [w,h]=resSel.split("x").map(Number),dev=$("selDev").value,fps=fpsSel;
   const v={width:{ideal:w},height:{ideal:h},frameRate:{ideal:fps,min:Math.min(fps,30)}};
   if(dev)v.deviceId={exact:dev};else v.facingMode={ideal:"environment"};
@@ -519,6 +529,8 @@ async function startCam(){
   setupZoom(c,s);startMeter();renderCam();
 }
 function stopCam(keepUi){
+  stopLive();
+  if(fakeCam.url)$("cam").pause();
   ++meterId;
   if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;track=null;}
   if(!keepUi){
@@ -526,7 +538,7 @@ function stopCam(keepUi){
     $("btnStart").classList.remove("live");dctx.clearRect(0,0,dc.width,dc.height);
   }
 }
-$("btnStart").onclick=()=>stream?stopCam():startCam();
+$("btnStart").onclick=()=>stream||fakeCam.url&&!$("cam").paused?stopCam():startCam();
 
 function renderCamBase(){
   const C=R.camera,s=C.settings||{},c=C.capabilities||{};
@@ -584,6 +596,8 @@ async function measureProcessor(track){let clone,worker,url,timer;try{
   });
 }catch(e){return {error:'非対応'+e.name+': '+e.message};}finally{clearTimeout(timer);if(worker)worker.terminate();if(url)URL.revokeObjectURL(url);if(clone)try{clone.stop();}catch(e){}}}
 async function runFpsTest(){
+  stopLive();
+  if(fakeCam.url){toast("テスト動画ではfps自動測定は使えません");return;}
   if(fpsTesting)return;const wasRunning=!!stream,old={fps:fpsSel,res:resSel,dev:$('selDev').value};
   const controls=[$('btnFpsTest'),$('btnStart'),$('selDev'),$('zoom'),...document.querySelectorAll('#segFps button,#segRes button')],disabled=controls.map(e=>e.disabled);
   fpsTesting=true;controls.forEach(e=>e.disabled=true);stopCam();const results=[];
@@ -624,14 +638,14 @@ $("zoom").addEventListener("input",async e=>{
 
 /* fps meter + motion */
 const dc=$("diffc"),dctx=dc.getContext("2d",{willReadFrequently:true});
-const off=document.createElement("canvas"),octx=off.getContext("2d",{willReadFrequently:true});
+const off=document.createElement("canvas"),octx=off.getContext("2d");
 let prev=null,lastMotion=0,meterId=0;
 function startMeter(){
   const vid=$("cam"),id=++meterId,useRVFC="requestVideoFrameCallback" in HTMLVideoElement.prototype;
   let times=[],t0=performance.now();R.camera.rvfc=useRVFC;
   const next=()=>useRVFC?vid.requestVideoFrameCallback(onFrame):requestAnimationFrame(t=>onFrame(t,null));
   const onFrame=(now,meta)=>{
-    if(!stream||id!==meterId)return;
+    if((!stream&&!fakeCam.url)||id!==meterId)return;
     times.push({t:now,f:meta&&meta.presentedFrames!=null?meta.presentedFrames:null});
     if(times.length>90)times.shift();
     if(performance.now()-t0>1000&&times.length>10){
@@ -642,12 +656,12 @@ function startMeter(){
       $("hRes").textContent=`${Math.min(vid.videoWidth,vid.videoHeight)}p`;
       renderCam();
     }
-    motion(vid);next();
+    if(!live.active)motion(vid);next();
   };
   next();
 }
 function motion(vid){
-  if(fpsTesting||!vid.videoWidth)return;
+  if(fpsTesting||live.active||!vid.videoWidth)return;
   const W=96,H=Math.round(W*vid.videoHeight/vid.videoWidth);
   if(off.width!==W||off.height!==H){off.width=W;off.height=H;dc.width=W;dc.height=H;prev=null;}
   octx.drawImage(vid,0,0,W,H);
@@ -980,7 +994,8 @@ class Frames{
 }
 function drawFrame(ctx,src,m,ox=0,oy=0){
   ctx.setTransform(1,0,0,1,-ox,-oy);
-  if(src instanceof HTMLVideoElement||src instanceof HTMLCanvasElement)ctx.drawImage(src,0,0,m.W,m.H);
+  if(src.bmp){ctx.clearRect(ox,oy,ctx.canvas.width,ctx.canvas.height);ctx.drawImage(src.bmp,src.ox,src.oy);}
+  else if(src instanceof HTMLVideoElement||src instanceof HTMLCanvasElement)ctx.drawImage(src,0,0,m.W,m.H);
   else{
     if(m.rot===90){ctx.translate(m.W,0);ctx.rotate(Math.PI/2);}
     else if(m.rot===180){ctx.translate(m.W,m.H);ctx.rotate(Math.PI);}
@@ -1662,6 +1677,8 @@ async function findShots(){
           }
         }
       }
+      // Tracks that drift onto the same visible ball would fill every slot (IMG_6488: 11 copies of one tray ball), so keep the steadiest copy.
+      for(let j=tracks.length-1;j>0;j--){const t=tracks[j];if(t.gone)continue;const k=tracks.findIndex((o,n)=>n<j&&!o.gone&&Math.hypot(o.x-t.x,o.y-t.y)<rd*.65);if(k<0)continue;if(t.seen>tracks[k].seen)tracks[k]=t;tracks.splice(j,1);}
       // Keep hidden balls through address waggles, but bound stale tracks to three seconds.
       for(let j=tracks.length-1;j>=0;j--){const t=tracks[j];if(t.gone>=maxOccluded||t.done)tracks.splice(j,1);}
       if((i+1)%20===0||i===fr.n-1){busy("打った場面を探しています","",(i+1)/fr.n);await wait(0);}
@@ -1785,15 +1802,19 @@ async function runAnalysis(){
   R.lastDebug={I,cands:Object.fromEntries(Object.entries(cands).map(([k,v])=>[k,v.length])),hyps:hyps.length,d:+S.d.toFixed(2)};
   return{I,res:best};
 }
+function createShot(I,res){
+    const shot={id:Date.now(),no:shots.reduce((a,x)=>Math.max(a,x.no),0)+1,at:Date.now(),S:{...S},I,res,fresh:true,landing:null};
+    if(!res&&!S.m.live){shot.res=null;toast(S.normalVideo?"30fpsの動画のため測定できませんでした。120fps以上の動画を使ってください":"ボールを追跡できませんでした。「補正」で3コマ以上タップしてください");}
+    shots.push(shot);saveShot(shot);renderShots();
+    return shot;
+}
 $("sGo").onclick=async()=>{
   try{
     logEvent("analysis start");S.m.frames.drop();
     const{I,res}=await runAnalysis();
     logEvent("analysis result",{impactFrame:I,speed:res?res.V:null});
     busy(null);
-    const shot={id:Date.now(),no:shots.reduce((a,x)=>Math.max(a,x.no),0)+1,at:Date.now(),S:{...S},I,res,fresh:true,landing:null};
-    if(!res){shot.res=null;toast(S.normalVideo?"30fpsの動画のため測定できませんでした。120fps以上の動画を使ってください":"ボールを追跡できませんでした。「補正」で3コマ以上タップしてください");}
-    shots.push(shot);saveShot(shot);renderShots();
+    const shot=createShot(I,res);
     $("setup").hidden=true;
     openReview(shot);
     saveClip(shot);
@@ -1881,10 +1902,10 @@ const dbGet=(store,k)=>dbDo(store,"readonly",o=>o.get(k));
 const dbAll=store=>dbDo(store,"readonly",o=>o.getAll());
 const dbDel=(store,k)=>dbDo(store,"readwrite",o=>o.delete(k));
 const dbClear=store=>dbDo(store,"readwrite",o=>o.clear());
-const clipKeyOf=f=>`${f.name}|${f.size}|${f.lastModified}`;
+const clipKeyOf=f=>f?`${f.name}|${f.size}|${f.lastModified}`:null;
 function makeRec(x){
   const s=x.S,r=x.res,old=x.rec||{};
-  return{id:x.id,no:x.no,at:x.at,file:s.m.name,clipKey:old.clipKey||clipKeyOf(s.m.file),hasClip:old.hasClip,club:s.club,fps:s.fps,mm:s.mm,mmFromFile:s.mmFromFile,d:s.d,tee:s.tee,hz:s.hz,hzSet:s.hzSet,frame:s.frame,I:x.I,landing:x.landing,
+  return{id:x.id,no:x.no,at:x.at,file:s.m.name,clipKey:old.clipKey||clipKeyOf(s.m.file),hasClip:s.m.live?false:old.hasClip,club:s.club,fps:s.fps,mm:s.mm,mmFromFile:s.mmFromFile,d:s.d,tee:s.tee,hz:s.hz,hzSet:s.hzSet,frame:s.frame,I:x.I,landing:x.landing,
     pts:(r?r.pts:x.manual||[]).map(p=>({i:p.i,x:p.x,y:p.y})),
     sum:r&&{V:r.V,la:r.la,psi:r.psi,carry:r.carry,n:r.n,conf:r.conf},report:shotReport(x)};
 }
@@ -1987,6 +2008,7 @@ function openReview(x){
 function closeReview(){
   stopPump();cancelAnimationFrame(P.raf);$("review").hidden=true;
   if(P.shot&&P.shot.S)P.shot.S.m.frames.drop();
+  releaseLiveFrames();
 }
 function updatePanel(fresh){
   const x=P.shot,r=x.res,pan=$("panel");
@@ -2265,6 +2287,164 @@ $("btnCopy").onclick=async()=>{
   setTimeout(()=>b.textContent="結果をコピー",2500);
 };
 renderCam();updReport();loadHistory();
+
+/* Live capture keeps full-frame coordinates and sparse timeline indices. */
+const liveParams=new URLSearchParams(location.search);
+const liveNum=(k,d)=>{const n=+liveParams.get(k);return Number.isFinite(n)&&n>0?n:d;};
+const fakeCam={url:liveParams.get('fakecam'),rate:liveNum('rate',1),cap:liveNum('cap',30),src:liveNum('src',30),fps:liveNum('fps',30)};
+const live={active:false,state:'off',tee:null,d:0,buffer:[],drops:0,last:-1,t0:null,token:0,retired:[],latest:null};
+const liveCanvas=document.createElement('canvas'),liveCtx=liveCanvas.getContext('2d');
+function liveStatus(text){$('liveStatus').textContent=text+(live.drops?' ・ コマ落ち '+live.drops:'');}
+function releaseLiveFrames(){
+  live.retired=live.retired.filter(fr=>{if(!$('review').hidden&&P.shot?.S?.m.frames===fr)return true;fr.release();for(const shot of shots)if(shot.S?.m.frames===fr)shot.S=null;return false;});
+}
+class LiveFrames{
+  constructor(items,fps,W,H){
+    this.base=items[0].idx;this.items=new Map(items.map(q=>[q.idx-this.base,q]));
+    this.n=items[items.length-1].idx-this.base+1;this.ts=Array.from({length:this.n},(_,i)=>i/fps);
+    this.t={rates:[{fps,count:items.length}],codec:'live',w:W,h:H,rot:0};this.m={rot:0,W,H};this.mode='live';
+  }
+  async iterate(a,b,cb,sig={}){for(let i=Math.max(0,a);i<=Math.min(b,this.n-1)&&!sig.stop;i++){const q=this.items.get(i);if(q)await cb(q,i);}}
+  async show(i,draw,sig={}){if(sig.stop)return;let q=this.items.get(i);if(!q){let best=Infinity;for(const [j,v] of this.items)if(Math.abs(j-i)<best){best=Math.abs(j-i);q=v;}}if(q)draw(q);}
+  async keyOnly(i,draw,sig){await this.show(i,draw,sig);}
+  keyNear(i){return i;}
+  drop(){}
+  release(){for(const q of this.items.values())q.bmp.close();this.items.clear();}
+}
+function stopLive(){
+  live.active=false;live.state='off';++live.token;
+  if(live.cb!=null)$('cam').cancelVideoFrameCallback?.(live.cb);
+  live.cb=null;for(const q of live.buffer)q.bmp.close();live.buffer=[];
+  if(live.latest){live.retired.push(live.latest.S.m.frames);live.latest=null;}
+  releaseLiveFrames();live.tee=null;live.d=0;prev=null;dctx.clearRect(0,0,dc.width,dc.height);
+  $('btnLive').textContent='リアルタイム計測を始める';$('liveResult').hidden=true;liveStatus('ボールをタップしてください');
+}
+function livePixels(x,y,r,sc=1){
+  const v=$('cam'),W=v.videoWidth,H=v.videoHeight;
+  const ox=Math.max(0,Math.floor(x-r)),oy=Math.max(0,Math.floor(y-r));
+  const w=Math.max(1,Math.ceil((Math.min(W,x+r+1)-ox)/sc)),h=Math.max(1,Math.ceil((Math.min(H,y+r+1)-oy)/sc));
+  liveCanvas.width=w;liveCanvas.height=h;
+  liveCtx.drawImage(v,ox,oy,Math.min(W-ox,w*sc),Math.min(H-oy,h*sc),0,0,w,h);
+  return{data:liveCtx.getImageData(0,0,w,h).data,w,h,ox,oy,sc};
+}
+function liveFit(x,y,initial=false){
+  const big=Math.max($('cam').videoWidth,$('cam').videoHeight),sc=big>2400?2:1,k=big/sc/1920;
+  const reach=initial?Math.round(k*22):Math.round(live.d/sc*.4)+2;
+  const rMax=initial?Math.max(4,Math.round(k*34)):Math.round(live.d/sc*.8)+2;
+  const p=livePixels(x,y,(reach+rMax+6)*sc,sc);
+  const q=fitBallCircle(p.data,p.w,p.h,(x-p.ox)/sc,(y-p.oy)/sc,reach,initial?Math.max(3,Math.round(k*4)):Math.max(3,Math.round(live.d/sc*.3)),rMax);
+  return q&&q.sc>=35&&(initial||q.d*sc>live.d*.6&&q.d*sc<live.d*1.6)?{x:q.x*sc+p.ox,y:q.y*sc+p.oy,d:q.d*sc}:null;
+}
+function liveCrop(){
+  const r=Math.max(24,Math.round(live.d*2.2)),pr=Math.max(4,Math.round(live.d*.4));
+  const p=livePixels(Math.round(live.tee.x),Math.round(live.tee.y),r),c=[];
+  const cx=Math.round(live.tee.x)-p.ox,cy=Math.round(live.tee.y)-p.oy;
+  for(let y=Math.max(0,cy-pr);y<=Math.min(p.h-1,cy+pr);y++)for(let x=Math.max(0,cx-pr);x<=Math.min(p.w-1,cx+pr);x++)if((x-cx)**2+(y-cy)**2<=pr*pr){const i=(y*p.w+x)*4;c.push((p.data[i]*77+p.data[i+1]*150+p.data[i+2]*29)>>8);}
+  return c;
+}
+function liveArm(q){
+  for(const f of live.buffer)f.bmp.close();live.buffer=[];
+  live.tee={x:q.x,y:q.y};live.d=q.d;live.template=liveCrop();live.lows=0;live.impact=null;live.stable=null;live.state='armed';liveStatus('待機中（打ってください）');
+}
+window.__liveSetTee=(x,y)=>{
+  if(!live.fps){toast('fpsを測っています。少し待ってからタップしてください');return false;}
+  if(!live.active||!['tap','armed','rearm'].includes(live.state))return false;
+  const q=liveFit(x,y,true);if(!q){toast('ボールが見つかりません。ボールの中心をタップしてください');return false;}
+  liveArm(q);return true;
+};
+$('cam').addEventListener('pointerdown',e=>{
+  if(!live.active)return;
+  const v=$('cam'),r=v.getBoundingClientRect(),scale=Math.max(r.width/v.videoWidth,r.height/v.videoHeight);
+  window.__liveSetTee((e.clientX-r.left+(v.videoWidth*scale-r.width)/2)/scale,(e.clientY-r.top+(v.videoHeight*scale-r.height)/2)/scale);
+});
+async function liveAnalyze(token){
+  live.state='analyzing';liveStatus('解析中…');
+  const items=live.buffer;live.buffer=[];const v=$('cam'),W=v.videoWidth,H=v.videoHeight,fr=new LiveFrames(items,live.fps,W,H);
+  const impact=live.impact-fr.base,a=impact-Math.ceil(live.fps*.16),b=impact+Math.ceil(live.fps*FIT_WINDOW)+2;
+  let dropped=false;for(let i=Math.max(0,a);i<=b;i++)if(!fr.items.has(i))dropped=true;
+  const present=items.filter(q=>q.idx<live.impact&&q.idx>=live.impact-Math.round(live.fps*.5));
+  const frame=(present[0]||items[0]).idx-fr.base;
+  const previous=S;
+  const state={m:{file:null,name:'ライブ '+new Date().toLocaleTimeString('ja-JP'),frames:fr,W,H,rot:0,meta:{},live:true},frame,tee:{...live.tee},d:live.d,dManual:false,hz:[{x:W*.22,y:H*.42},{x:W*.78,y:H*.42}],hzSet:false,club:$('liveClub').value,fps:live.fps,fpsFromFile:true,mm:25*(track?.getSettings?.().zoom||1),mmFromFile:false,shots:[]};
+  let shot,reason='ボールを追跡できませんでした';
+  try{
+    S=state;const result=await runAnalysis();
+    if(token!==live.token)return;
+    shot=createShot(result.I,result.res);
+  }catch(e){reason=e.message;if(token===live.token){S=state;shot=createShot(Math.max(0,impact),null);}}
+  finally{busy(null);if(S===state)S=previous;if(token!==live.token)fr.release();}
+  if(token!==live.token)return;
+  if(live.latest)live.retired.push(live.latest.S.m.frames);
+  live.latest=shot;releaseLiveFrames();shot.liveDropped=dropped;
+  const r=shot.res,box=$('liveResult');box.hidden=false;box.replaceChildren();
+  const text=document.createElement('div');text.textContent=r?'初速 '+r.V.toFixed(1)+' m/s ・ 打ち出し角 '+r.la.toFixed(1)+'° ・ キャリー '+Math.round(carryOf(shot))+' yd':'測れませんでした：'+reason;
+  box.append(text);if(dropped){const warn=document.createElement('div');warn.textContent='コマ落ちあり';box.append(warn);}
+  const details=document.createElement('button');details.className='ibtn';details.style.cssText='width:100%;margin-top:10px';details.textContent='詳しく';details.onclick=()=>openReview(shot);box.append(details);
+  live.state='rearm';live.stable=null;liveStatus(r?'計測完了 ・ ボールを戻してください':'測れませんでした ・ ボールを戻してください');
+}
+async function liveFrame(meta,token){
+  if(token!==live.token||!live.active)return;
+  const time=meta.mediaTime;
+  // Safari reports the requested rate even when it delivers fewer frames, so take the rate from frame spacing.
+  if(!live.fps){
+    if(live.lastTime!=null&&time>live.lastTime)live.gaps.push(time-live.lastTime);live.lastTime=time;
+    if(live.gaps.length<30){if(live.state==='tap')liveStatus('fpsを測っています…');return;}
+    live.fps=[30,60,120,240].reduce((a,b)=>Math.abs(1/b-fpsMedian(live.gaps))<Math.abs(1/a-fpsMedian(live.gaps))?b:a,30);
+    R.camera.liveFps=live.fps;liveStatus(live.state==='tap'?'ボールをタップしてください（'+live.fps+'fps）':'待機中（打ってください）');
+  }
+  if(live.t0==null)live.t0=time;
+  let idx;
+  if(fakeCam.url){const k=Math.round(time*fakeCam.src),step=fakeCam.cap/live.fps,q=k/step;if(Math.abs(q-Math.round(q))>1e-5)return;idx=Math.round(q);}
+  else idx=Math.round((time-live.t0)*live.fps);
+  if(idx<=live.last)return;
+  if(live.last>=0)live.drops+=Math.max(0,idx-live.last-1);live.last=idx;
+  if(live.state==='rearm'){
+    if(!$('review').hidden)return;
+    const q=liveFit(live.tee.x,live.tee.y);
+    if(q&&Math.hypot(q.x-live.tee.x,q.y-live.tee.y)<1.5*live.d){
+      if(live.stable==null)live.stable=idx;
+      if(idx-live.stable>=live.fps*.5)liveArm(q);
+    }else live.stable=null;
+    return;
+  }
+  if(!['armed','post'].includes(live.state))return;
+  const v=$('cam'),W=v.videoWidth,H=v.videoHeight,rx=Math.round(Math.min(W,H)*.4),up=Math.round(Math.max(W,H)*.5);
+  const ox=Math.max(0,Math.round(live.tee.x)-rx),oy=Math.max(0,Math.round(live.tee.y)-up);
+  const w=Math.min(W,Math.round(live.tee.x)+rx)-ox,h=Math.min(H,Math.round(live.tee.y+live.d*2))-oy;
+  const pending=createImageBitmap(v,ox,oy,w,h);
+  if(live.state==='armed'){
+    const c=liveCrop();
+    if(ncc(live.template,c)<.7){
+      if(!live.lows)live.first=idx;
+      if(++live.lows>=Math.max(3,Math.round(live.fps*.05))){
+        if(liveFit(live.tee.x,live.tee.y)){live.template=c;live.lows=0;}
+        else{live.impact=live.first;live.state='post';}
+      }
+    }else live.lows=0;
+  }
+  const bmp=await pending;if(token!==live.token||!['armed','post'].includes(live.state)){bmp.close();return;}
+  live.buffer.push({idx,bmp,ox,oy});if(live.buffer.length>1&&live.buffer[live.buffer.length-2].idx>idx)live.buffer.sort((a,b)=>a.idx-b.idx);
+  const cap=Math.ceil(live.fps);while(live.buffer.length>cap||live.buffer.length>1&&live.buffer[0].idx<idx-cap+1)live.buffer.shift().bmp.close();
+  if(live.state==='post'&&idx>=live.impact+Math.ceil(live.fps*FIT_WINDOW)+4)await liveAnalyze(token);
+  else liveStatus(live.state==='post'?'解析中…':'待機中（打ってください）');
+}
+async function startLive(){
+  if(fpsTesting)return;
+  if(!stream&&(!fakeCam.url||$('cam').paused))await startCam();
+  const v=$('cam');if(!v.videoWidth)return;
+  if(!v.requestVideoFrameCallback||!window.createImageBitmap){toast('このブラウザではリアルタイム計測を使えません');return;}
+  stopLive();live.active=true;live.state='tap';live.drops=0;live.last=-1;live.t0=null;
+  live.fps=fakeCam.url?fakeCam.fps:0;live.gaps=[];live.lastTime=null;
+  $('liveClub').value=shots[shots.length-1]?.rec.club||S?.club||'D';
+  $('btnLive').textContent='リアルタイム計測を止める';liveStatus('ボールをタップしてください');
+  const token=live.token;
+  const next=()=>{if(live.active&&token===live.token)live.cb=v.requestVideoFrameCallback((_,meta)=>{next();liveFrame(meta,token).catch(e=>{if(token===live.token){toast('ライブ計測：'+e.message);stopLive();}});});};next();
+}
+$('liveClub').innerHTML=CLUBS.map(c=>'<option value="'+c.id+'">'+c.id+'</option>').join('');
+$('btnLive').onclick=()=>live.active?stopLive():startLive();
+$('cam').addEventListener('ended',()=>{if(live.active&&live.state!=='analyzing')liveStatus('動画が終了しました');});
+Object.defineProperty(window,'__live',{get:()=>({state:live.state,tee:live.tee,d:live.d,bufferLength:live.buffer.length,buffer:live.buffer.length,drops:live.drops,lastShotResult:live.latest?.res||null})});
+
 </script>
 </body>
 </html>
