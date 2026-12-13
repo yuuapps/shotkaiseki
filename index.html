@@ -216,6 +216,18 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 .landing button{border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:700;font-size:13px;background:linear-gradient(135deg,var(--acc),var(--acc2));color:var(--accInk)}
 .landing small{display:block;color:var(--dim);font-size:11.5px;margin-top:8px;line-height:1.5}
 .toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(env(safe-area-inset-top) + 60px);z-index:99;max-width:88vw;padding:10px 14px;border-radius:14px;font-size:13px;line-height:1.5;background:rgba(40,16,16,.94);border:1px solid rgba(255,111,111,.5)}
+/* Keep the camera surface and its overlay in the same coordinate system. */
+#stage.liveFull{position:fixed;inset:0;width:100%;height:100dvh;max-height:none;aspect-ratio:auto;border-radius:0;z-index:40;margin:0;padding-top:env(safe-area-inset-top);box-sizing:border-box}
+#stage.liveFull video{object-fit:contain;object-position:center top}
+#stage.liveFull .guide,#stage.liveFull .hud,#stage.liveFull .pill,#stage.liveFull #zoomBox,#stage.liveFull #diffc,#stage.liveFull #empty{display:none!important}
+#stage #liveOverlay{z-index:1;inset:auto;pointer-events:none}
+#livePanel{position:absolute;z-index:2;bottom:0;left:0;right:0;padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);background:linear-gradient(transparent,rgba(0,0,0,.88) 18%);color:white}
+#liveReadout{display:block;width:100%;border:0;background:transparent;color:inherit;text-align:left;padding:0;cursor:pointer}
+#liveCarry{font-size:112px;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums}
+#liveReadout small{font-size:30px}#liveMetrics{display:block;font-size:24px;line-height:1.4;white-space:pre-line}
+#liveStatus{font-size:22px;margin-top:8px}#liveTilt{font-size:14px;color:#ccc}
+.liveActions{display:flex;gap:12px;margin-top:8px}.liveActions>*{min-height:48px;background:#17221c;color:white;border:1px solid #b9ff59;border-radius:10px;font-size:20px;padding:8px 20px}.liveActions button{margin-left:auto}
+#liveReadout.fresh{color:#c4ff63}
 </style>
 </head>
 <body>
@@ -223,7 +235,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <header class="bar">
   <div class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#0b1a06" stroke-width="2.4" stroke-linecap="round"><path d="M4 20 C9 6 15 4 20 6"/><circle cx="20" cy="6" r="1.6" fill="#0b1a06"/></svg></div>
   <div class="brand">Shot<span>Kaiseki</span></div>
-  <div class="ver">v1.6.5</div>
+  <div class="ver">v1.7.0</div>
 </header>
 
 <main>
@@ -231,6 +243,12 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <!-- ================= LIVE ================= -->
 <section class="view" id="v-live">
   <div class="stage" id="stage">
+    <canvas id="liveOverlay" hidden></canvas>
+    <div id="livePanel" hidden>
+      <button id="liveReadout" aria-label="最新ショットを詳しく見る"><span id="liveCarry">—</span> <small>yd</small><span id="liveMetrics">初速 — m/s ・ 打ち出し角 —°<br>高さ — m ・ 左右 —</span></button>
+      <div id="liveStatus" role="status">ボールを探しています</div><small id="liveTilt">傾き未補正</small>
+      <div class="liveActions"><select id="liveClub" aria-label="クラブ"></select><button id="liveStop">終了</button></div>
+    </div>
     <video id="cam" playsinline muted autoplay></video>
     <canvas id="diffc"></canvas>
     <svg class="guide" id="guide" viewBox="0 0 360 640" preserveAspectRatio="xMidYMid meet"><g transform="translate(0,-22)">
@@ -279,8 +297,6 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
   </div>
 
   <button class="ibtn" id="btnLive" style="width:100%;margin-top:12px;font-size:13px;font-weight:600">リアルタイム計測を始める</button>
-  <div style="display:flex;align-items:center;gap:10px;margin:10px 0"><select id="liveClub" aria-label="クラブ" style="background:var(--bg2);color:var(--acc);border:1px solid var(--line);border-radius:10px;padding:8px"></select><span id="liveStatus" role="status" style="font-size:12px;color:var(--acc)">ボールをタップしてください</span></div>
-  <div id="liveResult" hidden style="padding:14px;border:1px solid var(--acc);border-radius:14px;margin-top:10px"></div>
   <button class="ibtn" id="btnFpsTest" style="width:100%;margin-top:12px;font-size:13px;font-weight:600">fpsを自動で測る</button>
   <div class="eyebrow">診断</div>
   <div class="grid" id="camTiles"></div>
@@ -442,7 +458,7 @@ pre{white-space:pre-wrap;word-break:break-all;font:12px/1.55 ui-monospace,Menlo,
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const APP_VERSION="1.6.5";
+const APP_VERSION="1.7.0";
 const R={version:APP_VERSION,device:{ua:navigator.userAgent,screen:`${screen.width}x${screen.height} @${devicePixelRatio}`},camera:{},file:{},log:[]};
 let stream=null,track=null,showDiff=false,landscape=false,fpsSel=60,resSel="1920x1080";
 
@@ -1390,7 +1406,8 @@ function toast(msg){
   setTimeout(()=>t.remove(),4200);
 }
 function busy(title,sub,p){
-  $("busy").hidden=!title;
+  // The live view must stay visible while a shot is worked out.
+  $("busy").hidden=!title||live.state==='analyzing';
   if(!title)return;
   $("busyT").textContent=title;$("busyS").textContent=sub||"";$("busyP").style.width=(p==null?0:p*100)+"%";
 }
@@ -1773,7 +1790,7 @@ async function runAnalysis(){
   const pc=document.createElement("canvas");pc.width=pc.height=mw;
   const px=pc.getContext("2d",{willReadFrequently:true});
   const crop=Y=>{const o=[];for(let y=mr-pr;y<=mr+pr;y++)for(let x=mr-pr;x<=mr+pr;x++)if((x-mr)**2+(y-mr)**2<=pr*pr)o.push(Y[y*mw+x]);return o;};
-  let tmpl=null,lows=0,first=-1,I=-1,seen=0,uncovered=0;
+  let tmpl=null,lows=0,first=-1,I=-1,seen=0,uncovered=0,last=start-1,still=-1;
   const need=Math.max(4,Math.round(S.fps*.05)),sig={},total=fr.n-start;
   busy("インパクトを探しています","ボールがテーから消えるコマを探します",0);
   await fr.iterate(start,fr.n-1,async(f,i)=>{
@@ -1781,7 +1798,7 @@ async function runAnalysis(){
     const Y=lumaOf(px,mw,mw),c=crop(Y);
     if(!tmpl)tmpl=c;
     if(ncc(tmpl,c)<.7){
-      if(!lows)first=i;
+      if(!lows){first=i;still=last;}
       if(++lows>=need){
         // From behind, the club head hides the ball at address and uncovers it on the takeaway. A ball still sitting there means it was not the impact.
         // The ball measured at a half-hidden moment can be too small, so look for any ball-sized circle and take its size from here on.
@@ -1794,10 +1811,12 @@ async function runAnalysis(){
         else{I=first;sig.stop=true;}
       }
     }else lows=0;
+    last=i;
     if(!(++seen%12)){busy("インパクトを探しています","ボールがテーから消えるコマを探します",seen/total*.6);await wait(0);}
   },sig);
   if(I<0)throw new Error("インパクトを見つけられません。ボールがテーにあるコマを選び直してください");
-  S.impact=I;
+  // With dropped frames the ball may have been hit any time after it was last seen.
+  S.impact=still+1;
   // The ball is still in the frames before the club arrives: average its size and position over them.
   const fitA=Math.max(start,I-Math.round(S.fps*.16)),fitB=Math.max(start,I-Math.round(S.fps*.04)),fits=[];
   await fr.iterate(fitA,fitB,async f=>{
@@ -1818,7 +1837,7 @@ async function runAnalysis(){
   const rxx=rc.getContext("2d",{willReadFrequently:true});
   // Slow motion of unknown rate: track over enough frames for 240fps, then decide.
   const trackFps=S.fpsFromFile?S.fps:240;
-  const a=Math.max(0,I-1),b=Math.min(fr.n-1,I+Math.ceil(trackFps*FIT_WINDOW)+2),Ys={};
+  const a=Math.max(0,I-(S.m.live?3:1)),b=Math.min(fr.n-1,I+Math.ceil(trackFps*FIT_WINDOW)+2),Ys={};
   busy("ボールを追跡しています","",.65);
   await fr.iterate(a,b,async(f,i)=>{
     drawFrame(rxx,f,m,x0,y0);Ys[i]=lumaOf(rxx,w,h);
@@ -1826,7 +1845,9 @@ async function runAnalysis(){
     await wait(0);
   });
   const A0=Math.PI*S.d*S.d/4,cands={};
-  for(let i=a+1;i<b;i++)if(Ys[i-1]&&Ys[i]&&Ys[i+1])cands[i]=findCands(Ys[i-1],Ys[i],Ys[i+1],w,h,A0,x0,y0,S.tee);
+  // A live camera drops frames: compare each picture with the nearest ones there are.
+  const got=Object.keys(Ys).map(Number).sort((p,q)=>p-q);
+  for(let j=1;j<got.length-1;j++){const[p,i,q]=got.slice(j-1,j+2);if(i-p<=3&&q-i<=3)cands[i]=findCands(Ys[p],Ys[i],Ys[q],w,h,A0,x0,y0,S.tee);}
   const hyps=trackBall(cands,I,b-1,S.tee,S.d,S.fpsFromFile?S.fps:120);
   if(!S.fpsFromFile)S.fps=pickFps(hyps);
   busy("計算しています","",.95);
@@ -2027,7 +2048,7 @@ const rb=$("rBase"),ro=$("rOver"),rbx=rb.getContext("2d"),rox=ro.getContext("2d"
 const P={shot:null,a:0,b:0,clk:0,playing:true,speed:.25,sig:null,idx:0,total:1,tImpact:0,anim:1,fix:false,raf:0,last:0,seekWant:-1,seekBusy:false,hold:.7};
 function layoutShot(){
   const x=P.shot,s=x.S,r=x.res;
-  P.a=Math.max(0,x.I-Math.round(s.fps));
+  P.a=Math.max(s.m.frames.first||0,x.I-Math.round(s.fps));
   P.b=Math.min(s.m.frames.n-1,x.I+Math.round(s.fps*2));
   const tauF=r?r.F.tau:0,firstI=r?r.pts[0].i:x.I;
   P.tImpact=(firstI-tauF-P.a)/s.fps;
@@ -2334,9 +2355,14 @@ renderCam();updReport();loadHistory();
 const liveParams=new URLSearchParams(location.search);
 const liveNum=(k,d)=>{const n=+liveParams.get(k);return Number.isFinite(n)&&n>0?n:d;};
 const fakeCam={url:liveParams.get('fakecam'),rate:liveNum('rate',1),cap:liveNum('cap',30),src:liveNum('src',30),fps:liveNum('fps',30)};
-const live={active:false,state:'off',tee:null,d:0,buffer:[],drops:0,last:-1,t0:null,token:0,retired:[],latest:null};
-const liveCanvas=document.createElement('canvas'),liveCtx=liveCanvas.getContext('2d');
-function liveStatus(text){$('liveStatus').textContent=text+(live.drops?' ・ コマ落ち '+live.drops:'');}
+// The mat and tee are below the golfer; include the right side for machine-fed balls.
+const LIVE_REGION={x:.15,y:.45,bottom:.92},LIVE_SNAPS=7;
+const live={active:false,state:'off',buffer:[],token:0,retired:[],latest:null,snaps:[],drops:0,rejects:0};
+const liveCanvas=document.createElement('canvas'),liveCtx=liveCanvas.getContext('2d',{willReadFrequently:true});
+function liveStatus(){
+  $('liveStatus').textContent=live.state==='analyzing'?'計算中…':performance.now()<live.note?'弾道を追えませんでした':live.snaps.length<LIVE_SNAPS?'準備しています':'計測中。打ってください';
+  $('liveTilt').hidden=!!liveSensorUp();
+}
 function releaseLiveFrames(){
   live.retired=live.retired.filter(fr=>{if(!$('review').hidden&&P.shot?.S?.m.frames===fr)return true;fr.release();for(const shot of shots)if(shot.S?.m.frames===fr)shot.S=null;return false;});
 }
@@ -2353,163 +2379,172 @@ class LiveFrames{
   drop(){}
   release(){for(const q of this.items.values())q.bmp.close();this.items.clear();}
 }
+// A bitmap may still be in the making when its frame is dropped.
+const liveClose=q=>{q.dead=true;q.bmp?.close();};
 function stopLive(){
   live.active=false;live.state='off';++live.token;
   if(live.cb!=null)$('cam').cancelVideoFrameCallback?.(live.cb);
-  live.cb=null;for(const q of live.buffer)q.bmp.close();live.buffer=[];
-  if(live.latest){live.retired.push(live.latest.S.m.frames);live.latest=null;}
-  releaseLiveFrames();live.tee=null;live.d=0;prev=null;dctx.clearRect(0,0,dc.width,dc.height);
-  $('btnLive').textContent='リアルタイム計測を始める';$('liveResult').hidden=true;liveStatus('ボールをタップしてください');
+  live.cb=null;cancelAnimationFrame(live.raf);window.removeEventListener('deviceorientation',liveOrientation);
+  live.wake?.release().catch(()=>{});live.wake=null;
+  live.buffer.forEach(liveClose);live.buffer=[];
+  if(live.latest){live.retired.push(live.latest.S.m.frames);live.latest=null;}releaseLiveFrames();
+  live.snaps=[];prev=null;dctx.clearRect(0,0,dc.width,dc.height);
+  $('stage').classList.remove('liveFull');$('livePanel').hidden=$('liveOverlay').hidden=true;
+  $('btnLive').textContent='リアルタイム計測を始める';
 }
-function livePixels(x,y,r,sc=1){
-  const v=$('cam'),W=v.videoWidth,H=v.videoHeight;
-  const ox=Math.max(0,Math.floor(x-r)),oy=Math.max(0,Math.floor(y-r));
-  const w=Math.max(1,Math.ceil((Math.min(W,x+r+1)-ox)/sc)),h=Math.max(1,Math.ceil((Math.min(H,y+r+1)-oy)/sc));
-  liveCanvas.width=w;liveCanvas.height=h;
-  liveCtx.drawImage(v,ox,oy,Math.min(W-ox,w*sc),Math.min(H-oy,h*sc),0,0,w,h);
-  return{data:liveCtx.getImageData(0,0,w,h).data,w,h,ox,oy,sc};
+function liveReset(){
+  stopLive();Object.assign(live,{state:'watching',drops:0,rejects:0,last:-1,t0:null,fps:0,src:null,samples:[],snaps:[],marks:[],tried:[],note:0,scan:-Infinity,errors:0,working:false,up:null,drawTime:-Infinity});
+  R.camera.liveClock={samples:[]};R.camera.liveRejects=[];
+  $('liveCarry').textContent='—';$('liveMetrics').innerHTML='初速 — m/s ・ 打ち出し角 —°<br>高さ — m ・ 左右 —';
 }
-function liveFit(x,y,initial=false){
-  const big=Math.max($('cam').videoWidth,$('cam').videoHeight),sc=big>2400?2:1,k=big/sc/1920;
-  const reach=initial?Math.round(k*22):Math.round(live.d/sc*.4)+2;
-  const rMax=initial?Math.max(4,Math.round(k*34)):Math.round(live.d/sc*.8)+2;
-  const p=livePixels(x,y,(reach+rMax+6)*sc,sc);
-  const q=fitBallCircle(p.data,p.w,p.h,(x-p.ox)/sc,(y-p.oy)/sc,reach,initial?Math.max(3,Math.round(k*4)):Math.max(3,Math.round(live.d/sc*.3)),rMax);
-  return q&&q.sc>=35&&(initial||q.d*sc>live.d*.6&&q.d*sc<live.d*1.6)?{x:q.x*sc+p.ox,y:q.y*sc+p.oy,d:q.d*sc}:null;
+function liveOrientation(e){
+  if(!Number.isFinite(e.beta)||!Number.isFinite(e.gamma))return;
+  const b=e.beta*Math.PI/180,g=e.gamma*Math.PI/180,u=[-Math.cos(b)*Math.sin(g),-Math.sin(b),-Math.cos(b)*Math.cos(g)];
+  if((screen.orientation?.angle||0)!==0||Math.abs(u[1])<.8){live.up=null;return;}
+  live.up=live.up?unit(u.map((v,i)=>live.up[i]*.8+v*.2)):u;
 }
-function liveCrop(){
-  const r=Math.max(24,Math.round(live.d*2.2)),pr=Math.max(4,Math.round(live.d*.4));
-  const p=livePixels(Math.round(live.tee.x),Math.round(live.tee.y),r),c=[];
-  const cx=Math.round(live.tee.x)-p.ox,cy=Math.round(live.tee.y)-p.oy;
-  for(let y=Math.max(0,cy-pr);y<=Math.min(p.h-1,cy+pr);y++)for(let x=Math.max(0,cx-pr);x<=Math.min(p.w-1,cx+pr);x++)if((x-cx)**2+(y-cy)**2<=pr*pr){const i=(y*p.w+x)*4;c.push((p.data[i]*77+p.data[i+1]*150+p.data[i+2]*29)>>8);}
-  return c;
+function liveSensorUp(){return $('cam').videoHeight>$('cam').videoWidth&&(screen.orientation?.angle||0)===0&&Math.abs(live.up?.[1])>=.8?live.up:null;}
+function liveHorizon(u,W,H,mm){const f=focalPx(W,H,mm);return[.22,.78].map(a=>{const x=W*a;return{x,y:H/2-(u[0]*(x-W/2)+u[2]*f)/u[1]};});}
+async function liveWake(){
+  if(!live.active||document.visibilityState==='hidden'||live.wake)return;
+  const token=live.token;
+  try{const w=await navigator.wakeLock?.request('screen');if(!w)return;if(!live.active||token!==live.token){await w.release();return;}live.wake=w;w.addEventListener('release',()=>{if(live.wake===w)live.wake=null;});}catch(e){}
 }
-// The phone may have shifted further than the close search reaches.
-function liveFind(wide){
-  const q=liveFit(live.tee.x,live.tee.y)||(wide?liveFit(live.tee.x,live.tee.y,true):null);
-  return q&&q.d>live.d*.6&&q.d<live.d*1.6&&Math.hypot(q.x-live.tee.x,q.y-live.tee.y)<1.5*live.d?q:null;
+/* A ball that was still 0.5 s ago and is gone now leaves a ball-sized change; the still floor cancels out. Works on grey pictures with a long side of 1280. */
+function liveSnap(idx){
+  const v=$('cam'),W=v.videoWidth,H=v.videoHeight,k=Math.max(W,H)/1280,ox=Math.floor(W*LIVE_REGION.x),oy=Math.floor(H*LIVE_REGION.y),w=Math.floor((W-ox)/k),h=Math.floor(H*(LIVE_REGION.bottom-LIVE_REGION.y)/k);
+  if(liveCanvas.width!==w||liveCanvas.height!==h){liveCanvas.width=w;liveCanvas.height=h;live.snaps=[];}
+  liveCtx.drawImage(v,ox,oy,w*k,h*k,0,0,w,h);
+  live.snaps.push({idx,Y:lumaOf(liveCtx,w,h),w,h,k,ox,oy});if(live.snaps.length>LIVE_SNAPS)live.snaps.shift();
 }
-function liveArm(q){
-  for(const f of live.buffer)f.bmp.close();live.buffer=[];
-  live.tee={x:q.x,y:q.y};live.d=q.d;live.template=liveCrop();live.lows=0;live.impact=null;live.stable=null;live.state='armed';liveStatus('待機中（打ってください）');
+function liveChanged(a,b,c,d,w,h){
+  const n=w*h,mask=new Uint8Array(n),out=[],st=[];
+  for(let i=0;i<n;i++)if(Math.abs(b[i]-c[i])>20&&Math.abs(a[i]-d[i])>20&&Math.abs(a[i]-b[i])<14&&Math.abs(c[i]-d[i])<14)mask[i]=1;
+  for(let i=0;i<n;i++){if(!mask[i])continue;mask[i]=0;st.push(i);let m=0,l=w,r=0,t=h,u=0;
+    while(st.length){const j=st.pop(),x=j%w,y=j/w|0;m++;l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);u=Math.max(u,y);
+      for(let Y=Math.max(0,y-1);Y<=Math.min(h-1,y+1);Y++)for(let X=Math.max(0,x-1);X<=Math.min(w-1,x+1);X++){const z=Y*w+X;if(mask[z]){mask[z]=0;st.push(z);}}
+    }
+    const bw=r-l+1,bh=u-t+1,D=Math.max(bw,bh);if(m>=25&&D>=7&&D<=34&&Math.min(bw,bh)>=5)out.push({x:(l+r)/2,y:(t+u)/2});
+  }
+  return out;
 }
-window.__liveSetTee=(x,y)=>{
-  if(!live.fps){toast('fpsを測っています。少し待ってからタップしてください');return false;}
-  if(!live.active||!['tap','armed','rearm'].includes(live.state))return false;
-  const q=liveFit(x,y,true);if(!q){toast('ボールが見つかりません。ボールの中心をタップしてください');return false;}
-  // Tapping shakes the phone, so wait until the ball has sat still before watching for the impact.
-  live.tee={x:q.x,y:q.y};live.d=q.d;live.stable=null;live.state='rearm';liveStatus('ボールを確認中（スマホから手を離してください）');return true;
-};
-$('cam').addEventListener('pointerdown',e=>{
-  if(!live.active)return;
-  const v=$('cam'),r=v.getBoundingClientRect(),scale=Math.max(r.width/v.videoWidth,r.height/v.videoHeight);
-  window.__liveSetTee((e.clientX-r.left+(v.videoWidth*scale-r.width)/2)/scale,(e.clientY-r.top+(v.videoHeight*scale-r.height)/2)/scale);
-});
-async function liveAnalyze(token){
-  live.state='analyzing';liveStatus('解析中…');
-  const items=live.buffer;live.buffer=[];const v=$('cam'),W=v.videoWidth,H=v.videoHeight,fr=new LiveFrames(items,live.fps,W,H);
-  const impact=live.impact-fr.base,a=impact-Math.ceil(live.fps*.16),b=impact+Math.ceil(live.fps*FIT_WINDOW)+2;
-  let dropped=false;for(let i=Math.max(0,a);i<=b;i++)if(!fr.items.has(i))dropped=true;
-  const present=items.filter(q=>q.idx<live.impact&&q.idx>=live.impact-Math.round(live.fps*.5));
-  const frame=(present[0]||items[0]).idx-fr.base;
-  const previous=S;
-  const state={m:{file:null,name:'ライブ '+new Date().toLocaleTimeString('ja-JP'),frames:fr,W,H,rot:0,meta:{},live:true},frame,tee:{...live.tee},d:live.d,dManual:false,hz:[{x:W*.22,y:H*.42},{x:W*.78,y:H*.42}],hzSet:false,club:$('liveClub').value,fps:live.fps,fpsFromFile:true,mm:25*(track?.getSettings?.().zoom||1),mmFromFile:false,shots:[],live:{clock:live.src,drops:live.drops,frames:items.length}};
-  let shot,reason='ボールを追跡できませんでした';
+function liveCircle(Y,w,h,x,y,reach){
+  const r=reach+20,l=Math.max(0,Math.round(x-r)),t=Math.max(0,Math.round(y-r)),W=Math.min(w,Math.round(x+r)+1)-l,H=Math.min(h,Math.round(y+r)+1)-t,p=new Uint8ClampedArray(W*H*4);
+  for(let j=0;j<H;j++)for(let i=0;i<W;i++){const o=(j*W+i)*4;p[o]=p[o+1]=p[o+2]=Y[(t+j)*w+l+i];}
+  const q=fitBallCircle(p,W,H,Math.round(x)-l,Math.round(y)-t,reach,3,14);return q&&q.sc>=35&&q.d>=7?{x:q.x+l,y:q.y+t,d:q.d,sc:q.sc}:null;
+}
+// Around a hit ball the mat looks the same as before; around a moving golfer it does not.
+function liveAlone(a,b,w,h,q){
+  const r=q.d/2,R=Math.ceil(r*2.6);let n=0,moved=0;
+  for(let y=Math.max(0,Math.round(q.y)-R);y<=Math.min(h-1,Math.round(q.y)+R);y++)for(let x=Math.max(0,Math.round(q.x)-R);x<=Math.min(w-1,Math.round(q.x)+R);x++){const z=Math.hypot(x-q.x,y-q.y)/r;if(z<1.5||z>2.6)continue;n++;if(Math.abs(a[y*w+x]-b[y*w+x])>20)moved++;}
+  return moved<n*.2;
+}
+// Returns the balls that vanished, in video coordinates, most ball-like first.
+function liveVanished(){
+  const s=live.snaps,[c,d]=s.slice(-2),{w,h,k,ox,oy}=c,blobs=liveChanged(s[0].Y,s[1].Y,c.Y,d.Y,w,h),out=[];
+  // A bumped camera or a person walking through changes far more than one ball.
+  if(blobs.length>40)return out;
+  for(const b of blobs){const q=liveCircle(s[1].Y,w,h,b.x,b.y,8);if(!q||!liveAlone(s[1].Y,c.Y,w,h,q)||liveCircle(c.Y,w,h,q.x,q.y,4))continue;
+    out.push({x:ox+q.x*k,y:oy+q.y*k,d:q.d*k,sc:q.sc,k});}
+  // The tee right below the ball can pass for a smaller one, so of overlapping circles only the clearest counts.
+  return out.sort((a,b)=>b.sc-a.sc).filter((a,i,all)=>!all.slice(0,i).some(b=>Math.hypot(a.x-b.x,a.y-b.y)<Math.max(a.d,b.d)));
+}
+// A hit ball leaves the tee by many ball widths at once; a moving hand or knee does not.
+function livePlausible(r,tee,d){return !r?'no result':!r.pts.some(q=>Math.hypot(q.x-tee.x,q.y-tee.y)>d*6)?'near':!(r.n>=5)?'points':!(r.F?.rms<=3)||r.F.rms>1.5&&r.sdJ>r.V*.15?'fit':!(Math.abs(r.psi)<=25)?'direction':!(r.la>=1&&r.la<=50)?'launch':!(r.V>=20&&r.V<=90)?'speed':null;}
+function liveReject(w,reason,n=0){live.rejects++;(R.camera.liveRejects??=[]).push({t:Date.now(),x:w.x,y:w.y,d:w.d,reason,n});R.camera.liveRejects=R.camera.liveRejects.slice(-10);if(reason==='points')live.note=performance.now()+4000;}
+async function liveAnalyze(w,from,token){
+  live.state='analyzing';liveStatus();
+  // New frames keep arriving while this runs, so take the current ones out of the ring.
+  const held=live.buffer,previous=S;live.buffer=[];let state,kept=false;
   try{
-    S=state;const result=await runAnalysis();
-    if(token!==live.token)return;
-    if(!result.res)S.live.reason=reason;
-    shot=createShot(result.I,result.res);
-  }catch(e){reason=e.message;if(token===live.token){S=state;S.live.reason=reason;shot=createShot(Math.max(0,impact),null);}}
-  finally{busy(null);if(S===state)S=previous;if(token!==live.token)fr.release();}
-  if(token!==live.token)return;
-  if(live.latest)live.retired.push(live.latest.S.m.frames);
-  live.latest=shot;releaseLiveFrames();shot.liveDropped=dropped;
-  const r=shot.res,box=$('liveResult');box.hidden=false;box.replaceChildren();
-  const text=document.createElement('div');text.textContent=r?'初速 '+r.V.toFixed(1)+' m/s ・ 打ち出し角 '+r.la.toFixed(1)+'° ・ キャリー '+Math.round(carryOf(shot))+' yd':'測れませんでした：'+reason;
-  box.append(text);if(dropped){const warn=document.createElement('div');warn.textContent='コマ落ちあり';box.append(warn);}
-  const details=document.createElement('button');details.className='ibtn';details.style.cssText='width:100%;margin-top:10px';details.textContent='詳しく';details.onclick=()=>openReview(shot);box.append(details);
-  live.state='rearm';live.stable=null;liveStatus(r?'計測完了 ・ ボールを戻してください':'測れませんでした ・ ボールを戻してください');
+    await Promise.all(held.map(q=>q.job));
+    if(token!==live.token)return false;
+    const items=held.filter(q=>q.bmp);if(!items.length)throw new Error('no frames');
+    const v=$('cam'),W=v.videoWidth,H=v.videoHeight,fr=new LiveFrames(items,live.fps,W,H);
+    const mm=25*(track?.getSettings?.().zoom||1),u=liveSensorUp(),frame=Math.max(0,from-fr.base);
+    state={m:{file:null,name:'ライブ '+new Date().toLocaleTimeString('ja-JP'),frames:fr,W,H,rot:0,meta:{},live:true},frame,tee:{x:w.x,y:w.y},d:w.d,dManual:false,hz:u?liveHorizon(u,W,H,mm):[{x:W*.22,y:H*.42},{x:W*.78,y:H*.42}],hzSet:!!u,club:$('liveClub').value,fps:live.fps,fpsFromFile:true,mm,mmFromFile:false,shots:[],live:{clock:live.src,drops:live.drops,frames:items.length,pitch:u?Math.atan2(-u[2],-u[1])*180/Math.PI:null}};
+    S=state;let result=await runAnalysis();
+    // The light on the ball changes during the swing; the picture just before the impact dates it more exactly.
+    if(!result.res){state.frame=Math.max(state.frame,result.I-Math.ceil(live.fps*.08));result=await runAnalysis();}
+    if(token!==live.token)return false;
+    const reason=livePlausible(result.res,state.tee,state.d);if(reason){liveReject(w,reason,result.res?.n||0);return false;}
+    const shot=createShot(result.I,result.res);if(live.latest)live.retired.push(live.latest.S.m.frames);live.latest=shot;kept=true;
+    // The shot keeps only the frames around the impact; the rest only cost memory.
+    for(const[i,q]of fr.items)if(i<result.I-live.fps*.08||i>result.I+live.fps*.2){liveClose(q);fr.items.delete(i);}
+    fr.first=Math.min(...fr.items.keys());
+    releaseLiveFrames();
+    const r=shot.res;$('liveCarry').textContent=Math.round(carryOf(shot));$('liveMetrics').textContent='初速 '+r.V.toFixed(1)+' m/s ・ 打ち出し角 '+r.la.toFixed(1)+'°\n高さ '+r.apex.toFixed(1)+' m ・ '+(r.psi>=0?'右':'左')+Math.abs(r.psi).toFixed(1)+'°';
+    live.animStart=performance.now();$('liveReadout').classList.add('fresh');return true;
+  }catch(e){if(token===live.token)liveReject(w,e.message);return false;}
+  finally{busy(null);if(S===state)S=previous;if(!kept){if(token===live.token)live.buffer=[...held,...live.buffer];else held.forEach(liveClose);}if(token===live.token){live.state='watching';liveStatus();}}
+}
+function liveDraw(now){
+  if(now-live.drawTime<100)return;live.drawTime=now;
+  const v=$('cam'),c=$('liveOverlay'),W=v.videoWidth,H=v.videoHeight;if(!W||!H)return;
+  if(c.width!==W||c.height!==H){c.width=W;c.height=H;}
+  const rect=v.getBoundingClientRect(),scale=Math.min(rect.width/W,rect.height/H);c.style.width=W*scale+'px';c.style.height=H*scale+'px';c.style.left=(rect.width-W*scale)/2+'px';c.style.top=v.offsetTop+'px';
+  const g=c.getContext('2d');g.clearRect(0,0,W,H);
+  const r=live.latest?.res;if(r){const p=matchMedia('(prefers-reduced-motion: reduce)').matches?1:Math.min(1,(now-live.animStart)/1500);drawTracer(g,r.line,r.flight*p,W,H);if(now-live.animStart>700)$('liveReadout').classList.remove('fresh');}
 }
 async function liveFrame(meta,token,now){
   if(token!==live.token||!live.active)return;
-  // iPhone camera streams keep mediaTime still, so pick whichever clock actually advances.
+  try{await liveFrameStep(meta,token,now);live.errors=0;}
+  catch(e){if(token===live.token){live.working=false;if(!live.errors)logEvent('live frame error',{message:e.message});if(++live.errors>=30)stopLive();}}
+}
+async function liveFrameStep(meta,token,now){
   const smp={mt:meta.mediaTime,ct:meta.captureTime,pf:meta.presentedFrames,now};
   if(!live.fps){
-    live.samples.push(smp);if(live.samples.length<=8)(R.camera.liveClock??={samples:[]}).samples.push({mt:smp.mt,ct:smp.ct,pf:smp.pf,now:Math.round(now)});
-    if(live.samples.length<30){if(live.state==='tap')liveStatus('fpsを測っています…');return;}
-    const sm=live.samples,inc=k=>{let n=0;for(let i=1;i<sm.length;i++)if(Number.isFinite(sm[i][k])&&Number.isFinite(sm[i-1][k])&&sm[i][k]>sm[i-1][k])n++;return n>=(sm.length-1)*.8;};
-    const gaps=k=>sm.slice(1).map((q,i)=>q[k]-sm[i][k]).filter(x=>x>0);
-    let src,per=null;
-    if(fakeCam.url)src='mt';
-    else if(inc('ct')){src='ct';per=fpsMedian(gaps('ct'))/1000;}
-    else if(inc('mt')){src='mt';per=fpsMedian(gaps('mt'));}
-    else if(inc('pf')){src='pf';const a=sm[0],b=sm[sm.length-1];per=(b.now-a.now)/1000/(b.pf-a.pf);}
-    else{src='now';per=fpsMedian(gaps('now'))/1000;}
-    const snap=f=>[30,60,120,240].reduce((a,b)=>Math.abs(b-f)<Math.abs(a-f)?b:a,30);
-    live.fps=fakeCam.url?fakeCam.fps:per>0?snap(1/per):R.camera.measuredFps>0?snap(R.camera.measuredFps):60;
-    live.src=src;R.camera.liveFps=live.fps;R.camera.liveClock.src=src;
-    liveStatus(live.state==='tap'?'ボールをタップしてください（'+live.fps+'fps）':'待機中（打ってください）');
+    live.samples.push(smp);const clock=R.camera.liveClock??={samples:[]};if(live.samples.length<=8)clock.samples.push(smp);
+    if(live.samples.length<30)return;
+    const sm=live.samples,inc=k=>sm.slice(1).filter((q,i)=>Number.isFinite(q[k])&&q[k]>sm[i][k]).length>=(sm.length-1)*.8,gaps=k=>sm.slice(1).map((q,i)=>q[k]-sm[i][k]).filter(x=>x>0);
+    let per;live.src=fakeCam.url?'mt':inc('ct')?'ct':inc('mt')?'mt':inc('pf')?'pf':'now';
+    if(live.src==='pf'){const a=sm[0],b=sm[sm.length-1];per=(b.now-a.now)/1000/(b.pf-a.pf);}else per=fpsMedian(gaps(live.src==='ct'?'ct':live.src==='mt'?'mt':'now'))/(live.src==='mt'?1:1000);
+    const rate=per>0?1/per:60;live.fps=fakeCam.url?fakeCam.fps:[30,60,120,240].reduce((a,b)=>Math.abs(b-rate)<Math.abs(a-rate)?b:a,30);R.camera.liveFps=live.fps;clock.src=live.src;
   }
   let idx;
-  if(fakeCam.url){const time=smp.mt,k=Math.round(time*fakeCam.src),step=fakeCam.cap/live.fps,q=k/step;if(Math.abs(q-Math.round(q))>1e-5)return;idx=Math.round(q);}
-  else{
-    const val=live.src==='ct'?smp.ct/1000:live.src==='mt'?smp.mt:live.src==='pf'?smp.pf:smp.now/1000;
-    if(!Number.isFinite(val))return;if(live.t0==null)live.t0=val;
-    idx=live.src==='pf'?val-live.t0:Math.round((val-live.t0)*live.fps);
-  }
+  if(fakeCam.url){const k=Math.round(smp.mt*fakeCam.src),q=k/(fakeCam.cap/live.fps);if(Math.abs(q-Math.round(q))>1e-5)return;idx=Math.round(q);}
+  else{const val=live.src==='ct'?smp.ct/1000:live.src==='mt'?smp.mt:live.src==='pf'?smp.pf:now/1000;if(!Number.isFinite(val))return;if(live.t0==null)live.t0=val;idx=live.src==='pf'?val-live.t0:Math.round((val-live.t0)*live.fps);}
   if(idx<=live.last)return;
-  if(live.last>=0)live.drops+=Math.max(0,idx-live.last-1);live.last=idx;
-  if(live.state==='rearm'){
-    if(!$('review').hidden)return;
-    const q=liveFind(idx%6===0);
-    if(q){
-      if(live.stable==null||Math.hypot(q.x-live.tee.x,q.y-live.tee.y)>Math.max(2,live.d*.2))live.stable=idx;
-      live.tee={x:q.x,y:q.y};
-      if(idx-live.stable>=live.fps*.5)liveArm(q);
-    }else live.stable=null;
-    return;
-  }
-  if(!['armed','post'].includes(live.state))return;
-  const v=$('cam'),W=v.videoWidth,H=v.videoHeight,rx=Math.round(Math.min(W,H)*.4),up=Math.round(Math.max(W,H)*.5);
-  const ox=Math.max(0,Math.round(live.tee.x)-rx),oy=Math.max(0,Math.round(live.tee.y)-up);
-  const w=Math.min(W,Math.round(live.tee.x)+rx)-ox,h=Math.min(H,Math.round(live.tee.y+live.d*2))-oy;
-  const pending=createImageBitmap(v,ox,oy,w,h);
-  if(live.state==='armed'){
-    const c=liveCrop();
-    if(ncc(live.template,c)<.7){
-      if(!live.lows)live.first=idx;
-      if(++live.lows>=Math.max(3,Math.round(live.fps*.05))){
-        if(liveFit(live.tee.x,live.tee.y)){live.template=c;live.lows=0;}
-        else{live.impact=live.first;live.state='post';}
-      }
-    }else live.lows=0;
-  }
-  const bmp=await pending;if(token!==live.token||!['armed','post'].includes(live.state)){bmp.close();return;}
-  live.buffer.push({idx,bmp,ox,oy});if(live.buffer.length>1&&live.buffer[live.buffer.length-2].idx>idx)live.buffer.sort((a,b)=>a.idx-b.idx);
-  const cap=Math.ceil(live.fps);while(live.buffer.length>cap||live.buffer.length>1&&live.buffer[0].idx<idx-cap+1)live.buffer.shift().bmp.close();
-  if(live.state==='post'&&idx>=live.impact+Math.ceil(live.fps*FIT_WINDOW)+4){
-    // A ball still on the tee means a shake or a passing club, not a shot.
-    const q=liveFind(true);if(q)liveArm(q);else await liveAnalyze(token);
-  }
-  else liveStatus(live.state==='post'?'解析中…':'待機中（打ってください）');
+  const delta=live.last<0?1:idx-live.last;if(live.last>=0)live.drops+=Math.max(0,delta-1);live.last=idx;
+  if(!$('review').hidden){live.snaps=[];live.buffer.forEach(liveClose);live.buffer=[];return;}
+  const v=$('cam'),W=v.videoWidth,H=v.videoHeight,k=Math.max(W,H)/1280;
+  // Not awaited: waiting here would skip the next camera frames.
+  const item={idx,bmp:null,ox:0,oy:0};item.job=createImageBitmap(v,0,0,W,Math.min(H,Math.ceil(H*LIVE_REGION.bottom+56*k))).then(b=>{if(item.dead)b.close();else item.bmp=b;},()=>{});
+  live.buffer.push(item);
+  const cap=Math.ceil(live.fps*.8);while(live.buffer.length&&live.buffer[0].idx<idx-cap+1)liveClose(live.buffer.shift());
+  if(idx-live.scan<live.fps*.1-.5)return;
+  // Only pictures whose frames are still in the ring can be used.
+  while(live.snaps.length&&live.snaps[0].idx<idx-cap+1)live.snaps.shift();
+  live.scan=idx;liveSnap(idx);if(!live.working)liveStatus();liveDraw(now);
+  if(live.working||live.snaps.length<LIVE_SNAPS)return;
+  const from=live.snaps[1].idx,found=liveVanished(),near=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)<4*a.k;
+  live.tried=live.tried.filter(q=>idx-q.idx<live.fps);
+  // The golfer keeps moving, but a hit ball stays gone from the same spot in two pictures running.
+  const due=found.filter(q=>(!live.marks||live.marks.some(m=>near(q,m)))&&!live.tried.some(m=>near(q,m))).slice(0,3);live.marks=found;
+  if(!due.length)return;
+  live.working=true;
+  for(const q of due){live.tried.push({...q,idx});const hit=await liveAnalyze(q,from,token);if(token!==live.token)return;if(hit){live.snaps=[];live.marks=[];break;}
+    // Time was lost on something else: a ball seen now may not be there for a second look.
+    live.marks=null;}
+  live.working=false;
 }
 async function startLive(){
+  let permission;try{permission=window.DeviceOrientationEvent?.requestPermission?.().catch(()=>null);}catch(e){}
   if(fpsTesting)return;
   if(!stream&&(!fakeCam.url||$('cam').paused))await startCam();
   const v=$('cam');if(!v.videoWidth)return;
   if(!v.requestVideoFrameCallback||!window.createImageBitmap){toast('このブラウザではリアルタイム計測を使えません');return;}
-  stopLive();live.active=true;live.state='tap';live.drops=0;live.last=-1;live.t0=null;
-  live.fps=0;live.samples=[];live.src=null;R.camera.liveClock={samples:[]};
-  $('liveClub').value=shots[shots.length-1]?.rec.club||S?.club||'D';
-  $('btnLive').textContent='リアルタイム計測を止める';liveStatus('ボールをタップしてください');
-  const token=live.token;
-  const next=()=>{if(live.active&&token===live.token)live.cb=v.requestVideoFrameCallback((_,meta)=>{next();liveFrame(meta,token,_).catch(e=>{if(token===live.token){toast('ライブ計測：'+e.message);stopLive();}});});};next();
+  liveReset();live.active=true;const token=live.token;
+  Promise.resolve(permission).then(p=>{if(token===live.token&&live.active&&p!=='denied')window.addEventListener('deviceorientation',liveOrientation);});
+  $('liveClub').value=shots[shots.length-1]?.rec.club||S?.club||'D';$('btnLive').textContent='リアルタイム計測を止める';$('stage').classList.add('liveFull');$('livePanel').hidden=$('liveOverlay').hidden=false;liveStatus();liveWake();
+  const next=()=>{if(live.active&&token===live.token)live.cb=v.requestVideoFrameCallback((now,meta)=>{next();liveFrame(meta,token,now);});};next();
+  const paint=now=>{if(!live.active||token!==live.token)return;if(live.latest&&now-live.animStart<1600)liveDraw(now);live.raf=requestAnimationFrame(paint);};live.raf=requestAnimationFrame(paint);
 }
 $('liveClub').innerHTML=CLUBS.map(c=>'<option value="'+c.id+'">'+c.id+'</option>').join('');
-$('btnLive').onclick=()=>live.active?stopLive():startLive();
-$('cam').addEventListener('ended',()=>{if(live.active&&live.state!=='analyzing')liveStatus('動画が終了しました');});
-Object.defineProperty(window,'__live',{get:()=>({state:live.state,tee:live.tee,d:live.d,bufferLength:live.buffer.length,buffer:live.buffer.length,drops:live.drops,lastShotResult:live.latest?.res||null})});
+$('btnLive').onclick=()=>live.active?stopLive():startLive();$('liveStop').onclick=stopLive;
+$('liveReadout').onclick=()=>{if(live.latest&&live.state!=='analyzing')openReview(live.latest);};
+document.addEventListener('visibilitychange',async()=>{if(document.visibilityState!=='visible'||!live.active)return;liveWake();if(track&&(track.readyState==='ended'||track.muted)){const club=$('liveClub').value;await startCam();await startLive();$('liveClub').value=club;}});
+Object.defineProperty(window,'__live',{get:()=>({state:live.state,rejects:live.rejects,drops:live.drops,bufferLength:live.buffer.length,buffer:live.buffer.length,lastShotResult:live.latest?.res||null})});
 
 </script>
 </body>
